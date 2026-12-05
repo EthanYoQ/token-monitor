@@ -25,6 +25,8 @@
 // thread is worse for latency but still correct. It is also what the collector's
 // watch-behaviour tests drive, since the reaction logic is identical on both.
 
+const { createRecursiveWatcher, recursiveWatchSupported } = require('./recursiveWatcher');
+
 const WORKER_PATH = require.resolve('./watcherWorker');
 function inProcessRequested(env = process.env) {
   const raw = String(env.TOKEN_MONITOR_WATCH_IN_PROCESS ?? '').trim().toLowerCase();
@@ -271,15 +273,39 @@ function createWatcherCoordinator(deps = {}) {
 
 const defaultCoordinator = createWatcherCoordinator();
 
+// One recursive watch per root costs a handle per root and closes at once, so
+// none of the worker machinery above is needed for it: it runs on the
+// collector's own thread.
+function createRecursiveWatcherHost(config = {}, handlers = {}) {
+  const { watcherOptions, watchIgnoreMatcher } = require('./collector');
+  const { awaitWriteFinish } = watcherOptions(false);
+  const watcher = createRecursiveWatcher(config.dirs, {
+    ignored: watchIgnoreMatcher(config.clients, { customScanPaths: config.customScanPaths }),
+    stabilityThreshold: awaitWriteFinish.stabilityThreshold,
+    pollInterval: awaitWriteFinish.pollInterval
+  });
+  watcher.on('all', (event, filePath) => handlers.onEvent?.(event, filePath));
+  watcher.on('error', (error) => handlers.onError?.(error));
+  watcher.on('ready', () => handlers.onReady?.());
+  return {
+    kind: 'recursive',
+    close() { void watcher.close(); }
+  };
+}
+
 function createWatcherHost(config = {}, handlers = {}, deps = {}) {
   const useInProcess = deps.inProcess ?? inProcessRequested(deps.env || process.env);
   if (useInProcess) return createInProcessWatcherHost(config, handlers);
+  if (config.usePolling !== true && (deps.recursive ?? recursiveWatchSupported())) {
+    return createRecursiveWatcherHost(config, handlers);
+  }
   const coordinator = deps.coordinator || defaultCoordinator;
   return coordinator.acquire(config, handlers);
 }
 
 module.exports = {
   createInProcessWatcherHost,
+  createRecursiveWatcherHost,
   createWatcherCoordinator,
   createWatcherHost,
   inProcessRequested

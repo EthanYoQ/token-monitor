@@ -1,0 +1,125 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const { createRecursiveWatcher, recursiveWatchSupported } = require('../../src/shared/recursiveWatcher');
+
+const skip = recursiveWatchSupported() ? false : 'the recursive backend is used on Windows only';
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+async function until(check, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return true;
+    await wait(25);
+  }
+  return check();
+}
+
+function watched(root, options = {}) {
+  const events = [];
+  const watcher = createRecursiveWatcher([root], { stabilityThreshold: 100, pollInterval: 25, rootRetryMs: 100, ...options });
+  watcher.on('all', (event, filePath) => events.push([event, path.relative(root, filePath)]));
+  const ready = new Promise((resolve) => watcher.once('ready', resolve));
+  return { events, watcher, ready };
+}
+
+test('files report add, change and unlink once each write has settled', { skip }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  fs.mkdirSync(path.join(root, 'nested'));
+  const { events, watcher, ready } = watched(root);
+  try {
+    await ready;
+    const file = path.join(root, 'nested', 'a.jsonl');
+    fs.writeFileSync(file, 'one');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'add' && p === path.join('nested', 'a.jsonl'))), 'add');
+
+    events.length = 0;
+    fs.appendFileSync(file, 'two');
+    fs.appendFileSync(file, 'three');
+    assert.ok(await until(() => events.some(([e]) => e === 'change')), 'change');
+    await wait(200);
+    assert.equal(events.filter(([e]) => e === 'change').length, 1, 'a burst of writes reports one change');
+    assert.ok(!events.some(([, p]) => p === 'nested'), 'the parent directory changing is not reported');
+
+    events.length = 0;
+    fs.rmSync(file);
+    assert.ok(await until(() => events.some(([e, p]) => e === 'unlink' && p === path.join('nested', 'a.jsonl'))), 'unlink');
+  } finally {
+    await watcher.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a new directory reports addDir, and ignored paths report nothing', { skip }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const { events, watcher, ready } = watched(root, { ignored: (p) => p.includes('skip-me') });
+  try {
+    await ready;
+    fs.mkdirSync(path.join(root, 'fresh'));
+    assert.ok(await until(() => events.some(([e, p]) => e === 'addDir' && p === 'fresh')), 'addDir');
+    fs.mkdirSync(path.join(root, 'skip-me'));
+    fs.writeFileSync(path.join(root, 'skip-me', 'x.jsonl'), 'x');
+    fs.writeFileSync(path.join(root, 'fresh', 'kept.jsonl'), 'x');
+    assert.ok(await until(() => events.some(([, p]) => p.endsWith('kept.jsonl'))), 'watched file reported');
+    assert.ok(!events.some(([, p]) => p.includes('skip-me')), 'ignored paths never reported');
+  } finally {
+    await watcher.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a root that does not exist yet is watched once it appears', { skip }, async () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const root = path.join(parent, 'later');
+  const { events, watcher, ready } = watched(root);
+  try {
+    await ready;
+    fs.mkdirSync(root);
+    assert.ok(await until(() => events.some(([e, p]) => e === 'addDir' && p === '')), 'the root appearing is reported');
+    fs.writeFileSync(path.join(root, 'b.jsonl'), 'x');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'add' && p === 'b.jsonl')), 'events under the late root');
+  } finally {
+    await watcher.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('a closed watcher reports nothing more', { skip }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const { events, watcher, ready } = watched(root);
+  try {
+    await ready;
+    fs.writeFileSync(path.join(root, 'pending.jsonl'), 'x');
+    await watcher.close();
+    fs.writeFileSync(path.join(root, 'after.jsonl'), 'x');
+    await wait(300);
+    assert.deepEqual(events, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an event the OS reports without a name is a change of its root', { skip }, async () => {
+  let emit = null;
+  const fakeWatch = (_root, _options, listener) => {
+    emit = listener;
+    const handle = new (require('node:events').EventEmitter)();
+    handle.close = () => {};
+    return handle;
+  };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const { events, watcher, ready } = watched(root, { watch: fakeWatch });
+  try {
+    await ready;
+    emit('change', null);
+    assert.deepEqual(events, [['change', '']]);
+  } finally {
+    await watcher.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
