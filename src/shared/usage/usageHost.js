@@ -32,12 +32,16 @@
 
 const { startCollector } = require('../collector');
 const { createLiveSubprocessTable, signalLiveSubprocesses } = require('../subprocessTermination');
+const { detachedSessionsToken } = require('./detachedSessions');
 
 const WORKER_PATH = require.resolve('./usageWorker');
 // How long a stopping worker gets to stop its collector (which terminates its
 // tokscale subprocesses) and close the archive before it is terminated anyway.
 const STOP_GRACE_MS = 5000;
 const TRANSFORMED = Object.freeze({ transformed: true });
+// Detached all-time session tokens to the fetch of the live host that
+// delivered them, across every coordinator in this process.
+const sessionSources = new Map();
 const CALLER_OPTION_KEYS = Object.freeze([
   'onUpdate',
   'onPreview',
@@ -119,6 +123,8 @@ function createUsageHostCoordinator(deps = {}) {
     let settingsApplied = Promise.resolve();
     let nextCallId = 0;
     const pending = new Map();
+    let deliveredToken = null;
+    const sessionRequests = new Map();
     const queued = [];
     let resolveExit;
     const exit = new Promise((resolve) => { resolveExit = resolve; });
@@ -146,6 +152,7 @@ function createUsageHostCoordinator(deps = {}) {
 
     function fallBack(error) {
       worker = null;
+      releaseSessions();
       queued.length = 0;
       workerDisabled = true;
       diagnostics = null;
@@ -170,17 +177,53 @@ function createUsageHostCoordinator(deps = {}) {
       }
     }
 
+    // The worker keeps only the all-time map of the latest summary it sent, so a
+    // fetch is worth sending only for the token this host delivered last.
+    function deliveredSummary(summary) {
+      const token = detachedSessionsToken(summary);
+      if (token) {
+        if (deliveredToken) sessionSources.delete(deliveredToken);
+        deliveredToken = token;
+        sessionSources.set(token, fetchAllTimeSessions);
+      }
+    }
+
+    function fetchAllTimeSessions(token) {
+      if (!worker || stopped || token !== deliveredToken) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const id = ++nextCallId;
+        sessionRequests.set(id, resolve);
+        worker.postMessage({ type: 'allTimeSessions', id, token });
+      });
+    }
+
+    function releaseSessions() {
+      if (deliveredToken) sessionSources.delete(deliveredToken);
+      deliveredToken = null;
+      for (const resolve of sessionRequests.values()) resolve(null);
+      sessionRequests.clear();
+    }
+
     function onMessage(message) {
       if (message?.diagnostics !== undefined) diagnostics = message.diagnostics;
       switch (message?.type) {
         case 'update':
           if (message.archive) archiveState = message.archive;
+          deliveredSummary(message.summary);
           notify(options.onUpdate, message.summary, message.reason, TRANSFORMED);
           return;
         case 'preview':
           if (message.archive) archiveState = message.archive;
+          deliveredSummary(message.summary);
           notify(options.onPreview, message.summary, message.reason, TRANSFORMED);
           return;
+        case 'allTimeSessions': {
+          const resolve = sessionRequests.get(message.id);
+          if (!resolve) return;
+          sessionRequests.delete(message.id);
+          resolve(message.sessions || null);
+          return;
+        }
         case 'diagnostic':
           notify(options.onDiagnosticEvent, message.event);
           return;
@@ -218,6 +261,7 @@ function createUsageHostCoordinator(deps = {}) {
     function onExit(code) {
       if (stopTimer) { clearTimeout(stopTimer); stopTimer = null; }
       worker = null;
+      releaseSessions();
       // A worker that finished its stop has already terminated its
       // subprocesses. One that crashed, or was terminated after the grace,
       // leaves them running and unowned, so this is the last chance to reach
@@ -367,6 +411,13 @@ function createUsageHost(options = {}, host = {}, deps = {}) {
   return (deps.coordinator || defaultCoordinator).create(options, host);
 }
 
+// The all-time session map a worker summary was sent without, or null once the
+// worker has sent a newer summary, stopped, or the token was never delivered.
+function fetchDetachedAllTimeSessions(token) {
+  const fetch = typeof token === 'string' ? sessionSources.get(token) : null;
+  return fetch ? fetch(token) : Promise.resolve(null);
+}
+
 function whenUsageHostsIdle(coordinator = defaultCoordinator) {
   return coordinator.whenIdle();
 }
@@ -378,6 +429,7 @@ function terminateUsageHostSubprocesses(coordinator = defaultCoordinator) {
 module.exports = {
   createUsageHost,
   createUsageHostCoordinator,
+  fetchDetachedAllTimeSessions,
   terminateUsageHostSubprocesses,
   usageWorkerRequested,
   whenUsageHostsIdle

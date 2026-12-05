@@ -14,6 +14,7 @@ process.on('exit', () => { try { fs.rmSync(sharedDir, { recursive: true, force: 
 const {
   createUsageHost,
   createUsageHostCoordinator,
+  fetchDetachedAllTimeSessions,
   usageWorkerRequested
 } = require('../../src/shared/usage/usageHost');
 const { readSessionUsageArchiveSnapshot } = require('../../src/shared/usage/sessionUsageArchiveStore');
@@ -415,7 +416,14 @@ test('round trip through a real worker thread: transform, archive capture and st
   const updates = events.filter(([kind]) => kind === 'update');
   assert.equal(updates.length, 2);
   assert.deepEqual(updates[1][3], { transformed: true });
-  assert.equal(updates[1][1].allTime.sessions['codex:c1'].totalTokens, 120);
+  const allTime = updates[1][1].allTime;
+  assert.deepEqual(allTime.sessions, {}, 'the all-time map stays in the worker');
+  assert.equal(allTime.totalTokens, 120, 'totals still count every session');
+  assert.deepEqual(allTime.detachedSessions.recent, {}, 'a session with no activity time is never the recent one');
+  const fetched = await fetchDetachedAllTimeSessions(allTime.detachedSessions.token);
+  assert.equal(fetched['codex:c1'].totalTokens, 120, 'the token returns the map the summary was built with');
+  const olderToken = updates[0][1].allTime.detachedSessions.token;
+  assert.equal(await fetchDetachedAllTimeSessions(olderToken), null, 'a token the worker has moved past answers null');
   assert.equal(events.filter(([kind]) => kind === 'preview').length, 1);
   assert.deepEqual(events.find(([kind]) => kind === 'log'), ['log', 'tick preview']);
   assert.ok(events.some(([kind, event]) => kind === 'diagnostic' && event.code === 'scripted-tick'));
@@ -432,6 +440,7 @@ test('round trip through a real worker thread: transform, archive capture and st
   runtime.stop();
   await runtime.whenIdle();
   assert.equal(inProcess.started.length, 0);
+  assert.equal(await fetchDetachedAllTimeSessions(allTime.detachedSessions.token), null, 'a stopped worker answers null');
   const archive = readSessionUsageArchiveSnapshot();
   // Written by the worker's store, read back from disk here.
   assert.equal(archive.sessions['codex:c1'].periods.allTime.totalTokens, 120);

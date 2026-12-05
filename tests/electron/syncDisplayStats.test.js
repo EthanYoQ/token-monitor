@@ -7,6 +7,7 @@ const test = require('node:test');
 
 const { aggregateDevices } = require('../../src/shared/usage');
 const { pickRecentUsageProviderId } = require('../../src/shared/trayText');
+const { detachAllTimeSessions, withAttachedAllTimeSessions } = require('../../src/shared/usage/detachedSessions');
 const {
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
@@ -480,6 +481,46 @@ test('local mode publishes a summary that completes to the full aggregate', () =
   assert.deepEqual(local, untouched);
 });
 
+test('a record whose all-time sessions stayed in the worker publishes and completes exactly as the whole record', () => {
+  const nowMs = Date.parse('2026-07-16T10:05:00.000Z');
+  // The newest activity lives only in the all-time map, so the tray pick has to
+  // come from the detached record's recent session.
+  const local = device('local', 30, {
+    today: usagePeriod('codex', '2026-07-16T09:00:00.000Z', 10),
+    month: usagePeriod('codex', '2026-07-16T09:00:00.000Z', 10),
+    allTime: {
+      totalTokens: 30,
+      clients: { codex: 10, claude: 20 },
+      sessions: {
+        ...usagePeriod('codex', '2026-07-16T09:00:00.000Z', 10).sessions,
+        ...usagePeriod('claude', '2026-07-16T10:00:00.000Z', 20).sessions
+      }
+    }
+  });
+  const { summary: detached, sessions } = detachAllTimeSessions(local, 'w:1');
+  const restored = withAttachedAllTimeSessions(detached, sessions);
+  const hubStats = aggregateDevices([device('remote', 5)], 0, nowMs);
+  // The aggregate stamps its own clock; everything else must match.
+  const timeless = ({ updatedAt: _updatedAt, ...stats }) => stats;
+  // Local mode's finish overlays the native views as main does.
+  const finish = (record) => (stats) => attachLocalPresentationNativeViews(stats, { lastCollectedDevice: record });
+
+  for (const [compose, label] of [
+    [(record) => composeLocalSyncSummary(hubStats, record, { nowMs }), 'hub'],
+    [(record) => composeLocalOnlySummary(record, finish(record), { nowMs }), 'local']
+  ]) {
+    const expected = compose(local);
+    const summary = compose(detached);
+    assert.deepEqual(timeless(summary), timeless(expected), `${label}: the published summary`);
+    assert.equal(summary.localRecentUsageActivity.provider, 'claude', `${label}: the tray pick`);
+    assert.deepEqual(
+      timeless(completeLocalSyncStats(summary, restored)),
+      timeless(completeLocalSyncStats(expected)),
+      `${label}: the completion`
+    );
+  }
+});
+
 test('stats that were never summarised are already complete', () => {
   const hubStats = { periods: { today: { totalTokens: 50 } } };
   assert.equal(composeLocalSyncSummary(hubStats, device('local', 25)), hubStats, 'a legacy snapshot passes through');
@@ -495,7 +536,9 @@ test('main publishes summaries and exports their completions', () => {
   assert.equal((main.match(/composeLocalSyncSummary\(/g) || []).length, 2, 'the publish and stats:get');
   assert.equal((main.match(/composeLocalOnlySummary\(/g) || []).length, 1, 'the local collector publish');
   assert.doesNotMatch(main, /aggregateDevices\(\[localDevice\], 0\)/, 'local mode publishes a summary too');
-  assert.match(main, /writeExportTo\(settings\.exportDir, completeLocalSyncStats\(payload\.data\.stats\)\.periods/);
-  assert.match(main, /writeExportTo\(result\.filePaths\[0\], completeLocalSyncStats\(stats\)\.periods\)/);
+  assert.match(main, /completeStatsWithLocalSessions\(payload\.data\.stats\)/);
+  assert.match(main, /writeExportTo\(settings\.exportDir, complete\.periods/);
+  assert.match(main, /completeStatsWithLocalSessions\(await fetchStats\(\)\)/);
+  assert.match(main, /writeExportTo\(result\.filePaths\[0\], complete\.periods\)/);
   assert.equal((main.match(/writeExportTo\(/g) || []).length, 3, 'the definition and the two exports above');
 });

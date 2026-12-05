@@ -251,7 +251,13 @@ const {
   sessionUsageArchiveDatabasePath
 } = require('../shared/usage/sessionUsageArchiveStore');
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
-const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
+const {
+  createUsageHost,
+  fetchDetachedAllTimeSessions,
+  terminateUsageHostSubprocesses,
+  whenUsageHostsIdle
+} = require('../shared/usage/usageHost');
+const { detachedSessionsToken, withAttachedAllTimeSessions } = require('../shared/usage/detachedSessions');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
 const { aggregateDevices, aggregateHistory } = require('../shared/usage');
 const {
@@ -326,6 +332,7 @@ const {
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
+  completionLocalDevice,
   composeLocalOnlySummary,
   composeLocalSyncSummary
 } = require('./syncDisplayStats');
@@ -2997,18 +3004,43 @@ const snapshotLocalDevices = new WeakMap();
 // all-time session detail (syncPayload drops it from uploads, #118), so a Hub
 // snapshot rebuilds the list: the Hub's cross-device month sessions, then this
 // machine's own full all-time list as it stood when the snapshot was built.
+// A record from the usage worker arrives without its all-time sessions, which
+// stay in the worker until asked for. Resolves the record with them restored,
+// the record itself when nothing was left behind, or null when the worker has
+// moved past it: a newer record is on its way, so the caller answers as it does
+// for an evicted snapshot.
+async function withLocalAllTimeSessions(record) {
+  const token = detachedSessionsToken(record);
+  if (!token) return record;
+  const sessions = await fetchDetachedAllTimeSessions(token);
+  return sessions ? withAttachedAllTimeSessions(record, sessions) : null;
+}
+
+// The stats completed with this machine's whole all-time list, or null when that
+// list is no longer available for them.
+async function completeStatsWithLocalSessions(stats) {
+  const localDevice = completionLocalDevice(stats);
+  if (!localDevice) return completeLocalSyncStats(stats);
+  const restored = await withLocalAllTimeSessions(localDevice);
+  return restored ? completeLocalSyncStats(stats, restored) : null;
+}
+
 function rendererAllTimeSessions(stats) {
   if (!stats) return null;
   if (electronPresentationStats(stats).codexAccountActivity?.detailsSuppressed) return {};
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
   const key = JSON.stringify([aliases ?? null, grouping ?? null]);
-  return allTimeSessionsCache.get(stats, key, () => {
-    const complete = completeLocalSyncStats(stats);
+  return allTimeSessionsCache.get(stats, key, async () => {
+    const complete = await completeStatsWithLocalSessions(stats);
+    if (!complete) return null;
     const hubSnapshot = snapshotLocalDevices.get(stats);
-    const sessions = hubSnapshot
-      ? mergedLocalAllTimeSessions(complete.periods, hubSnapshot.localDevice)
-      : complete.periods?.allTime?.sessions || {};
+    let sessions = complete.periods?.allTime?.sessions || {};
+    if (hubSnapshot) {
+      const localDevice = await withLocalAllTimeSessions(hubSnapshot.localDevice);
+      if (!localDevice) return null;
+      sessions = mergedLocalAllTimeSessions(complete.periods, localDevice);
+    }
     return projectModelAliasSessions(stats, sessions, aliases, { grouping });
   });
 }
@@ -4327,7 +4359,12 @@ function sendPush(payload, options = {}) {
     updateTrayDisplay();
     if (!options.skipExport && settings.exportAutoEnabled && settings.exportDir && Date.now() - lastExportAt >= exportIntervalMs()) {
       lastExportAt = Date.now();
-      writeExportTo(settings.exportDir, completeLocalSyncStats(payload.data.stats).periods, { skipUnchanged: true })
+      completeStatsWithLocalSessions(payload.data.stats)
+        .then((complete) => {
+          // Superseded before its sessions were read: the next publish exports.
+          if (!complete) { lastExportAt = 0; return null; }
+          return writeExportTo(settings.exportDir, complete.periods, { skipUnchanged: true });
+        })
         .catch((err) => console.warn(`[export] auto-export failed: ${err.message}`));
     }
   }
@@ -7463,8 +7500,14 @@ app.whenReady().then(() => {
       defaultPath: settings.exportDir || app.getPath('home')
     });
     if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
-    const stats = await fetchStats();
-    const written = await writeExportTo(result.filePaths[0], completeLocalSyncStats(stats).periods);
+    let complete = null;
+    // A collection that lands between reading the stats and their sessions
+    // supersedes them; the next read is that newer collection.
+    for (let attempt = 0; attempt < 3 && !complete; attempt += 1) {
+      complete = await completeStatsWithLocalSessions(await fetchStats());
+    }
+    if (!complete) return { ok: false, dir: result.filePaths[0], reason: 'write-failed' };
+    const written = await writeExportTo(result.filePaths[0], complete.periods);
     if (!written.ok) return { ok: false, dir: result.filePaths[0], reason: written.reason || 'write-failed' };
     return { ok: true, dir: result.filePaths[0] };
   });

@@ -10,7 +10,7 @@
 // as messages: summaries leave here already transformed, so the owner does not
 // run the transform a second time.
 
-const { parentPort, workerData } = require('node:worker_threads');
+const { parentPort, threadId, workerData } = require('node:worker_threads');
 
 const { startCollector } = require('../collector');
 const { externalAgentActive } = require('./agentPid');
@@ -18,6 +18,7 @@ const { createCursorUsageEventIndex } = require('../providers/cursor/usageEvents
 const { createSessionUsageArchiveStore } = require('./sessionUsageArchiveStore');
 const { trackLiveSubprocesses } = require('../subprocessTermination');
 const { createUsageTransform } = require('./usageTransform');
+const { detachAllTimeSessions } = require('./detachedSessions');
 
 const config = workerData || {};
 // Lists this thread's subprocesses where the owner can signal them if the
@@ -48,9 +49,21 @@ const transform = createUsageTransform({
   })
 });
 
+// The all-time session map of the latest summary sent, kept here rather than
+// copied to the owner on every tick (see detachedSessions.js).
+const tokenPrefix = `${threadId}:${process.hrtime.bigint()}`;
+let detachedSequence = 0;
+let detached = null;
+
 function transformed(type, summary, reason) {
   const visible = transform.transform(summary);
-  post({ type, summary: visible, reason, archive: transform.getState(), diagnostics: diagnostics() });
+  const token = `${tokenPrefix}:${detachedSequence + 1}`;
+  const split = detachAllTimeSessions(visible, token);
+  if (split) {
+    detachedSequence += 1;
+    detached = { token, sessions: split.sessions };
+  }
+  post({ type, summary: split ? split.summary : visible, reason, archive: transform.getState(), diagnostics: diagnostics() });
   return visible;
 }
 
@@ -109,6 +122,11 @@ async function stop(options) {
 parentPort.on('message', (message) => {
   if (message?.type === 'call' && CALLS.has(message.method)) {
     call(message);
+    return;
+  }
+  if (message?.type === 'allTimeSessions') {
+    const sessions = detached && detached.token === message.token ? detached.sessions : null;
+    post({ type: 'allTimeSessions', id: message.id, sessions });
     return;
   }
   if (message?.type === 'transformSettings') {

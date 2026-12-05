@@ -233,6 +233,7 @@ function buildSyncPayload(summary, {
   if (summary.allTime && typeof summary.allTime === 'object') {
     payload.allTime = { ...summary.allTime };
     delete payload.allTime.sessions;
+    delete payload.allTime.detachedSessions;
     if (!projectsEnabled) delete payload.allTime.projects;
     if (omitAllTimeProjects && hasOwn(payload.allTime, 'projects')) {
       delete payload.allTime.projects;
