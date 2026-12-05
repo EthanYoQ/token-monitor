@@ -8,6 +8,7 @@ const test = require('node:test');
 const {
   applyBreakdownRowSemantics,
   archivedSessionCount,
+  codexReviewTokensByModel,
   groupBackgroundReviewRows,
   handleBreakdownRowKeydown,
   sessionBreakdownIncomplete,
@@ -126,7 +127,7 @@ test('Codex merged rollout labels contain UUIDs only', () => {
 });
 
 test('background review sessions collapse into one interactive aggregate row with newest-run context', () => {
-  const rows = sessionRowsForPeriod({ sessions: {
+  const period = { sessions: {
     'codex:ordinary': {
       client: 'codex', sessionId: 'ordinary', totalTokens: 100,
       models: { 'gpt-5.6-sol': 100 }, lastUsedAt: localIso(2026, 5, 30, 12, 30)
@@ -141,7 +142,8 @@ test('background review sessions collapse into one interactive aggregate row wit
       sessionKind: 'background-review', models: { 'gpt-5.6-sol': 30 },
       lastUsedAt: localIso(2026, 5, 30, 12, 10)
     }
-  } }, { clientLabels, clientColors, now: new Date(2026, 4, 30, 12, 30) });
+  } };
+  const rows = sessionRowsForPeriod(period, { clientLabels, clientColors, now: new Date(2026, 4, 30, 12, 30) });
 
   const collapsed = groupBackgroundReviewRows(rows, {
     label: 'Background reviews',
@@ -164,6 +166,10 @@ test('background review sessions collapse into one interactive aggregate row wit
     'session:codex:review-a',
     'session:codex:review-b'
   ]);
+  assert.deepEqual(collapsed[1].backgroundReviewRows.map((row) => row.modelLabel), ['codex-auto-review', 'gpt-5.6-sol']);
+  assert.deepEqual(Object.fromEntries(codexReviewTokensByModel(period)), {
+    'codex-auto-review': 20, 'gpt-5.6-sol': 30
+  });
   assert.equal(Object.hasOwn(collapsed[1], 'sessionGroupExpanded'), false);
   assert.equal(Object.hasOwn(collapsed[1], 'sessionDetailAvailable'), false);
 });

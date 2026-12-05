@@ -143,7 +143,9 @@ function isBackgroundReview(row) {
   const threadSource = cleanText(row.thread_source).toLowerCase();
   if (threadSource === 'user') return false;
   if (threadSource === 'guardian_review') return true;
-  return /"other"\s*:\s*"guardian"/i.test(String(row.source || ''));
+  const source = String(row.source || '');
+  return /"other"\s*:\s*"guardian"/i.test(source)
+    || /^\s*\{\s*"subagent"\s*:\s*"review"\s*\}\s*$/.test(source);
 }
 
 function titleForRow(row) {

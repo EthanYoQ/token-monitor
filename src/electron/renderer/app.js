@@ -2808,19 +2808,26 @@ function toolRowsForPeriod(period) {
 
 function modelRowsForPeriod(period, rankingMetric = state.settings?.modelRankingMetric) {
   const modelTotal = Object.values(period?.models || {}).reduce((sum, value) => sum + Number(value || 0), 0);
-  const modelRows = periodAttributionRows({ ...period, totalTokens: modelTotal }, period?.models, period?.modelCosts).map(({ key: model, value, cost, unattributed }) => ({
-    key: model,
-    name: model === usageAttributionRowsApi.UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : model,
-    value,
-    cost,
-    unattributed,
-    color: modelColor(model),
-    stale: false,
-    cacheReadTokens: attributionComponent(period, 'modelCacheReads', model),
-    cacheWriteTokens: attributionComponent(period, 'modelCacheWrites', model),
-    outputTokens: attributionComponent(period, 'modelOutputs', model),
-    unclassifiedTokens: attributionComponent(period, 'modelUnclassifiedTokens', model)
-  }));
+  const reviewTokens = state.breakdown === 'model' ? sessionRowsApi.codexReviewTokensByModel(period) : null;
+  const modelRows = periodAttributionRows({ ...period, totalTokens: modelTotal }, period?.models, period?.modelCosts).map(({ key: model, value, cost, unattributed }) => {
+    const reviewed = reviewTokens?.get(model);
+    return {
+      key: model,
+      name: model === usageAttributionRowsApi.UNATTRIBUTED_KEY ? t('dashboard.tooltip.unclassified') : model,
+      subtitle: reviewed > 0 && reviewed <= value
+        ? `${t('sessions.backgroundReviews')} · ${formatNumber(reviewed)}`
+        : '',
+      value,
+      cost,
+      unattributed,
+      color: modelColor(model),
+      stale: false,
+      cacheReadTokens: attributionComponent(period, 'modelCacheReads', model),
+      cacheWriteTokens: attributionComponent(period, 'modelCacheWrites', model),
+      outputTokens: attributionComponent(period, 'modelOutputs', model),
+      unclassifiedTokens: attributionComponent(period, 'modelUnclassifiedTokens', model)
+    };
+  });
   if (modelRows.length > 0) {
     return usageAttributionRowsApi.rankRowsWithValues(modelRows, rankingMetric);
   }
@@ -4750,7 +4757,7 @@ function backgroundReviewRunNode(row, max, parent) {
     + '<div class="bar"><div class="bar-fill"></div></div>';
   const time = sessionRowsApi.compactSessionTime(row.sortTime, new Date());
   wrap.querySelector('.detail-ex-title').textContent = time || t('sessions.backgroundReviews');
-  wrap.querySelector('.detail-ex-sub').textContent = row.detail || '';
+  wrap.querySelector('.detail-ex-sub').textContent = [row.modelLabel, row.detail].filter(Boolean).join(' · ');
   wrap.querySelector('.detail-ex-value').textContent = formatNumber(row.value);
   wrap.querySelector('.detail-ex-cost').textContent = formatCost(row.cost || 0);
   applyBarScale(wrap.querySelector('.bar-fill'), rowWidth(row.value, max) / 100);

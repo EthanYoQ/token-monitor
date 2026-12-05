@@ -89,6 +89,21 @@ maybe('reads persisted display titles and classifies guardian reviews without ex
   assert.deepEqual(result.get('review-json-source'), { sessionKind: 'background-review' });
 });
 
+maybe('groups Codex CLI review subagents by source while keeping ordinary and user sessions visible', () => {
+  const reviewId = '019a0000-0000-7000-8000-000000000001';
+  const rollout = `rollout-2026-01-01T00-00-00-${reviewId}`;
+  const file = makeDb([
+    { id: reviewId, threadSource: 'subagent', source: '{ "subagent": "review" }', title: 'Review prompt' },
+    { id: 'user-session', threadSource: 'user', source: '{"subagent":"review"}', title: 'User session' },
+    { id: 'other-subagent', threadSource: 'subagent', source: '{"subagent":{"thread_spawn":{}}}', title: 'Other subagent' }
+  ]);
+
+  const result = metadata.readSessionMeta([rollout, 'user-session', 'other-subagent'], { dbPaths: [file], sqlite });
+  assert.deepEqual(result.get(rollout), { sessionKind: 'background-review' });
+  assert.deepEqual(result.get('user-session'), { title: 'User session' });
+  assert.deepEqual(result.get('other-subagent'), { title: 'Other subagent' });
+});
+
 maybe('tolerates older thread schemas and uses title as the final fallback', () => {
   const file = makeDb([{ id: 'old', title: 'Older Codex thread' }], 'minimal');
   assert.deepEqual(metadata.readSessionMeta(['old'], { dbPaths: [file], sqlite }).get('old'), {
