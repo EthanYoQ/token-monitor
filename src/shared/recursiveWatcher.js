@@ -17,7 +17,9 @@
 // - an event without a file name (the OS dropped the detail) is reported as a
 //   `change` of the root, which the collector attributes to that root's clients;
 // - a root that does not exist yet, or disappears, is retried until it exists,
-//   and reported as `addDir` when it appears.
+//   and reported as `addDir` when it appears;
+// - a directory symlink or junction inside a watched tree is followed, as
+//   chokidar follows links, and its files are reported under the link's path.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -38,6 +40,8 @@ function createRecursiveWatcher(dirs, options = {}) {
   const watchers = new Map();
   const retries = new Map();
   const settling = new Map();
+  // Link path -> resolved target, for the directory links watched on their own.
+  const links = new Map();
   let closed = false;
 
   function report(event, filePath) {
@@ -101,10 +105,16 @@ function createRecursiveWatcher(dirs, options = {}) {
       if (!stat) {
         const pending = settling.get(filePath);
         if (pending) { clearTimeout(pending.timer); settling.delete(filePath); }
+        unwatchLinksAt(filePath);
         report('unlink', filePath);
         return;
       }
-      if (stat.isDirectory()) { report('addDir', filePath); return; }
+      if (stat.isDirectory()) {
+        if (isLink(filePath)) armLink(filePath);
+        else void watchLinksUnder(filePath);
+        report('addDir', filePath);
+        return;
+      }
       settle(filePath, true);
       return;
     }
@@ -141,6 +151,58 @@ function createRecursiveWatcher(dirs, options = {}) {
       arm(root, true);
     });
     if (appeared) report('addDir', root);
+    void watchLinksUnder(root);
+  }
+
+  function isLink(filePath) {
+    try { return fs.lstatSync(filePath).isSymbolicLink(); } catch (_) { return false; }
+  }
+
+  // A recursive fs.watch does not descend into a directory symlink or junction,
+  // which chokidar followed. Each one inside a watched tree gets its own watch,
+  // reported under the link's path so attribution sees the paths it expects.
+  async function watchLinksUnder(dir) {
+    const stack = [dir];
+    while (stack.length > 0 && !closed) {
+      const current = stack.pop();
+      let entries;
+      try { entries = await fs.promises.readdir(current, { withFileTypes: true }); } catch (_) { continue; }
+      for (const entry of entries) {
+        const child = path.join(current, entry.name);
+        if (ignored(child)) continue;
+        if (entry.isSymbolicLink()) armLink(child);
+        else if (entry.isDirectory()) stack.push(child);
+      }
+    }
+  }
+
+  function armLink(linkPath) {
+    if (closed || watchers.has(linkPath)) return;
+    let target;
+    try { target = fs.realpathSync(linkPath); } catch (_) { return; }
+    // A link back into a tree already watched through another link would
+    // otherwise be followed forever.
+    if ([...links.values()].includes(target) || !statOf(target)?.isDirectory()) return;
+    let watcher;
+    try {
+      watcher = watchImpl(linkPath, { recursive: true }, (eventType, fileName) => onRawEvent(linkPath, eventType, fileName));
+    } catch (_) {
+      return;
+    }
+    watchers.set(linkPath, watcher);
+    links.set(linkPath, target);
+    watcher.on('error', () => unwatchLinksAt(linkPath));
+    void watchLinksUnder(linkPath);
+  }
+
+  function unwatchLinksAt(removedPath) {
+    for (const linkPath of links.keys()) {
+      if (linkPath !== removedPath && !linkPath.startsWith(removedPath + path.sep)) continue;
+      const watcher = watchers.get(linkPath);
+      watchers.delete(linkPath);
+      links.delete(linkPath);
+      try { watcher?.close(); } catch (_) {}
+    }
   }
 
   // Arm on the next turn, once the caller has attached its handlers: a root
@@ -161,6 +223,7 @@ function createRecursiveWatcher(dirs, options = {}) {
       try { watcher.close(); } catch (_) {}
     }
     watchers.clear();
+    links.clear();
   };
   return emitter;
 }

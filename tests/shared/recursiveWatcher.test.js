@@ -149,3 +149,31 @@ test('a root that fails to watch reports an error to the attached handler, and c
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('a file behind a junction inside the tree is reported under the junction path', { skip }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const root = path.join(base, 'root');
+  const target = path.join(base, 'elsewhere');
+  fs.mkdirSync(path.join(root, 'projects'), { recursive: true });
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, path.join(root, 'projects', 'linked'), 'junction');
+  const { events, watcher, ready } = watched(root);
+  try {
+    await ready;
+    await wait(200);
+    fs.writeFileSync(path.join(target, 'usage.jsonl'), 'x');
+    const reported = path.join('projects', 'linked', 'usage.jsonl');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'add' && p === reported)), 'existing junction');
+
+    const later = path.join(base, 'later');
+    fs.mkdirSync(later);
+    fs.symlinkSync(later, path.join(root, 'late-link'), 'junction');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'addDir' && p === 'late-link')), 'new junction appears');
+    await wait(200);
+    fs.writeFileSync(path.join(later, 'b.jsonl'), 'y');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'add' && p === path.join('late-link', 'b.jsonl'))), 'junction created after start');
+  } finally {
+    await watcher.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
