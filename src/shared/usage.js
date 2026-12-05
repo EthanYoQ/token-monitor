@@ -9,7 +9,7 @@ const {
 } = require('./history');
 const { REASONIX_CLIENT } = require('./providers/reasonix/paths');
 const { filterReasonixSyntheticSessions, isReasonixSyntheticSession } = require('./providers/reasonix/sessionGuard');
-const { canonicalProjectKey, deterministicProjectLabel } = require('./projectKey');
+const { canonicalProjectKey, deterministicProjectLabel, normalizedLabel } = require('./projectKey');
 const { normalizeSyncUploadIntervalMs, staleAfterMsForSyncUpload } = require('./syncUploadInterval');
 const TOKEN_KEYS = ['totalTokens', 'total_tokens', 'totalTokenCount', 'total_token_count', 'tokens', 'tokenCount', 'token_count'];
 // Additive components for a token total. `reasoning` is deliberately excluded
@@ -223,7 +223,21 @@ function emptyPeriod() {
   };
 }
 
+// Every publish normalizes the same few client names thousands of times, and
+// the answer depends on the string alone.
+const clientNames = new Map();
 function normalizeClientName(value) {
+  if (typeof value !== 'string') return clientNameOf(value);
+  let name = clientNames.get(value);
+  if (name === undefined) {
+    if (clientNames.size >= 4096) clientNames.clear();
+    name = clientNameOf(value);
+    clientNames.set(value, name);
+  }
+  return name;
+}
+
+function clientNameOf(value) {
   const raw = normalizeTokscaleClientName(value);
   if (!raw) return null;
   if (raw === 'ocr' || /^open[\s_-]*code[\s_-]*review$/.test(raw)) return 'open-code-review';
@@ -308,7 +322,7 @@ function emptyProject(label = '') {
 
 function addProjectInto(projects, rawKey, source) {
   if (!source || typeof source !== 'object') return;
-  const label = String(source.label || rawKey || '').trim().normalize('NFC');
+  const label = normalizedLabel(source.label || rawKey);
   const key = canonicalProjectKey(label || rawKey);
   if (!key) return;
   if (!hasOwn(projects, key)) projects[key] = emptyProject(label || rawKey);
