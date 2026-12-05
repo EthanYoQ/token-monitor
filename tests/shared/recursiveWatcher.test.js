@@ -254,3 +254,23 @@ test('a junction that fails to watch reports the error to the attached handler',
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('a directory kept only by a stat check is reported when it is moved away', { skip }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const root = path.join(base, 'projects');
+  fs.mkdirSync(path.join(root, 'workspace'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'workspace', 'session.jsonl'), 'x');
+  const keepsDirectoriesAndJsonl = (p) => {
+    if (p.endsWith('.jsonl')) return false;
+    try { return !fs.statSync(p).isDirectory(); } catch (_) { return true; }
+  };
+  const { events, watcher, ready } = watched(root, { ignored: keepsDirectoriesAndJsonl });
+  try {
+    await ready;
+    fs.renameSync(path.join(root, 'workspace'), path.join(base, 'moved-out'));
+    assert.ok(await until(() => events.some(([e, p]) => e === 'unlinkDir' && p === 'workspace')), 'removal reported');
+  } finally {
+    await watcher.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

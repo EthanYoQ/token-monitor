@@ -103,7 +103,16 @@ function createRecursiveWatcher(dirs, options = {}) {
       return;
     }
     const filePath = path.join(root, String(fileName));
-    if (ignored(filePath)) return;
+    if (ignored(filePath)) {
+      // A rule that keeps directories by stat cannot recognise one that is
+      // already gone, and this watch, unlike chokidar, never knew the files in
+      // it. A removed path without an extension may be such a directory.
+      if (eventType === 'rename' && !path.extname(filePath) && !statOf(filePath)) {
+        unwatchLinksAt(filePath);
+        report('unlinkDir', filePath);
+      }
+      return;
+    }
     // A rename is how the OS reports a path appearing or disappearing; a
     // directory that already existed and only changed is left alone.
     if (eventType === 'rename') {
