@@ -255,20 +255,48 @@ test('a junction that fails to watch reports the error to the attached handler',
   }
 });
 
-test('a directory kept only by a stat check is reported when it is moved away', { skip }, async () => {
+test('a directory kept only by a stat check is reported when it is moved away, dots in its name or not', { skip }, async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
   const root = path.join(base, 'projects');
-  fs.mkdirSync(path.join(root, 'workspace'), { recursive: true });
-  fs.writeFileSync(path.join(root, 'workspace', 'session.jsonl'), 'x');
-  const keepsDirectoriesAndJsonl = (p) => {
+  for (const name of ['workspace', 'project.v1']) {
+    fs.mkdirSync(path.join(root, name), { recursive: true });
+    fs.writeFileSync(path.join(root, name, 'session.jsonl'), 'x');
+  }
+  const keepsDirectoriesAndJsonl = (p, stats) => {
     if (p.endsWith('.jsonl')) return false;
-    try { return !fs.statSync(p).isDirectory(); } catch (_) { return true; }
+    try { return !(stats || fs.statSync(p)).isDirectory(); } catch (_) { return true; }
   };
   const { events, watcher, ready } = watched(root, { ignored: keepsDirectoriesAndJsonl });
   try {
     await ready;
     fs.renameSync(path.join(root, 'workspace'), path.join(base, 'moved-out'));
+    fs.renameSync(path.join(root, 'project.v1'), path.join(base, 'moved-out.v1'));
     assert.ok(await until(() => events.some(([e, p]) => e === 'unlinkDir' && p === 'workspace')), 'removal reported');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'unlinkDir' && p === 'project.v1')), 'dotted removal reported');
+  } finally {
+    await watcher.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('a junction whose target is deleted and recreated is watched again', { skip }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const root = path.join(base, 'root');
+  const target = path.join(base, 'elsewhere');
+  fs.mkdirSync(root);
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, path.join(root, 'linked'), 'junction');
+  const { events, watcher, ready } = watched(root);
+  try {
+    await ready;
+    await wait(200);
+    fs.rmSync(target, { recursive: true, force: true });
+    await wait(300);
+    fs.mkdirSync(target);
+    assert.ok(await until(() => events.some(([e, p]) => e === 'addDir' && p === 'linked')), 'target return reported');
+    await wait(200);
+    fs.writeFileSync(path.join(target, 'usage.jsonl'), 'x');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'add' && p === path.join('linked', 'usage.jsonl'))), 'files in the returned target');
   } finally {
     await watcher.close();
     fs.rmSync(base, { recursive: true, force: true });

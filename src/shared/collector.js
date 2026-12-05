@@ -2298,11 +2298,12 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   bound(
     'reasonix',
     reasonixEnabled ? reasonixNativeSessionWatchRoots().filter(dirExists) : [],
-    (_parts, resolved) => {
+    (_parts, resolved, stats) => {
       if (isReasonixNativeSessionSidecar(resolved)) return false;
       try {
         if (fs.statSync(resolved).isDirectory()) return false;
       } catch (_) {
+        if (stats?.isDirectory()) return false;
         // A removed sidecar is still delivered by chokidar; other removed
         // files do not need to invalidate the native-session cache.
       }
@@ -2314,12 +2315,13 @@ function watchPolicyEntries(clientsCsv, options = {}) {
   // checkpoint streams use the same JSONL suffix and are explicitly skipped by
   // Tokscale. Keep directories for traversal and ordinary JSONL files (including
   // removed paths), while pruning checkpoints and unrelated project metadata.
-  bound('commandcode', candidates.commandcode || [], (_parts, resolved) => {
+  bound('commandcode', candidates.commandcode || [], (_parts, resolved, stats) => {
     const name = path.basename(resolved);
     if (name.endsWith('.jsonl') && !name.endsWith('.checkpoints.jsonl')) return false;
     try {
       if (fs.statSync(resolved).isDirectory()) return false;
     } catch (_) {
+      if (stats?.isDirectory()) return false;
       // Removed transcript paths are handled by the suffix check above.
     }
     return true;
@@ -2380,7 +2382,9 @@ function watchPolicyEntries(clientsCsv, options = {}) {
 function watchIgnoreMatcher(clientsCsv, options = {}) {
   const { entries, boundedCount } = watchPolicyEntries(clientsCsv, options);
   if (boundedCount === 0) return undefined;
-  return (target) => {
+  // `stats` answers the directory checks above only for a path that no longer
+  // exists, which the recursive watcher asks about as a directory.
+  return (target, stats) => {
     const resolved = path.resolve(target);
     let contained = false;
     for (const { root, prefix, policy } of entries) {
@@ -2390,7 +2394,7 @@ function watchIgnoreMatcher(clientsCsv, options = {}) {
       if (resolved === root) return false;
       if (!resolved.startsWith(prefix)) continue;
       contained = true;
-      if (!policy(path.relative(root, resolved).split(path.sep), resolved)) return false;
+      if (!policy(path.relative(root, resolved).split(path.sep), resolved, stats)) return false;
     }
     return contained; // a path under no source root at all is never ignored
   };

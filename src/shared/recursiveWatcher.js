@@ -25,6 +25,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 
+// What a removed path is checked as: a rule that keeps directories by stat
+// cannot stat one that is already gone, so it is asked about a directory.
+const REMOVED_DIRECTORY = Object.freeze({ isDirectory: () => true });
+
 function recursiveWatchSupported(platform = process.platform) {
   return platform === 'win32';
 }
@@ -104,10 +108,9 @@ function createRecursiveWatcher(dirs, options = {}) {
     }
     const filePath = path.join(root, String(fileName));
     if (ignored(filePath)) {
-      // A rule that keeps directories by stat cannot recognise one that is
-      // already gone, and this watch, unlike chokidar, never knew the files in
-      // it. A removed path without an extension may be such a directory.
-      if (eventType === 'rename' && !path.extname(filePath) && !statOf(filePath)) {
+      // This watch, unlike chokidar, never knew the files in a directory, so a
+      // removed path the rules would keep as a directory is reported as one.
+      if (eventType === 'rename' && !statOf(filePath) && !ignored(filePath, REMOVED_DIRECTORY)) {
         unwatchLinksAt(filePath);
         report('unlinkDir', filePath);
       }
@@ -168,7 +171,7 @@ function createRecursiveWatcher(dirs, options = {}) {
   // handle is closed, which lets the pending delete finish, and it is re-armed
   // once it exists again, as chokidar keeps watching a path that comes back.
   function lose(root) {
-    if (links.has(root)) { unwatchLinksAt(root); return; }
+    if (links.has(root)) { loseLink(root); return; }
     const watcher = watchers.get(root);
     if (!watcher) return;
     watchers.delete(root);
@@ -214,22 +217,43 @@ function createRecursiveWatcher(dirs, options = {}) {
     return false;
   }
 
+  // Returns false only when the link's target is missing, so a lost link is
+  // retried until its target is back.
   function armLink(linkPath) {
-    if (closed || watchers.has(linkPath)) return;
+    if (closed || watchers.has(linkPath)) return true;
     let target;
-    try { target = fs.realpathSync(linkPath); } catch (_) { return; }
-    if (!statOf(target)?.isDirectory() || leadsBackToItself(linkPath, target)) return;
+    try { target = fs.realpathSync(linkPath); } catch (_) { return false; }
+    if (!statOf(target)?.isDirectory()) return false;
+    if (leadsBackToItself(linkPath, target)) return true;
     let watcher;
     try {
       watcher = watchImpl(linkPath, { recursive: true }, (eventType, fileName) => onRawEvent(linkPath, eventType, fileName));
     } catch (error) {
       emitter.emit('error', error);
-      return;
+      return true;
     }
     watchers.set(linkPath, watcher);
     links.set(linkPath, target);
-    watcher.on('error', () => unwatchLinksAt(linkPath));
+    watcher.on('error', () => { if (watchers.get(linkPath) === watcher) loseLink(linkPath); });
     void watchLinksUnder(linkPath);
+    return true;
+  }
+
+  // A link whose target is deleted stays in place, so nothing above it reports
+  // the target coming back. It is retried while the link itself exists.
+  function loseLink(linkPath) {
+    unwatchLinksAt(linkPath);
+    report('unlinkDir', linkPath);
+    const retry = () => {
+      retries.set(linkPath, setTimeout(() => {
+        retries.delete(linkPath);
+        if (closed || !isLink(linkPath)) return;
+        if (armLink(linkPath)) report('addDir', linkPath);
+        else retry();
+      }, rootRetryMs));
+      retries.get(linkPath).unref?.();
+    };
+    retry();
   }
 
   function unwatchLinksAt(removedPath) {

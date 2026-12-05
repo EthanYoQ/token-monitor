@@ -131,6 +131,13 @@ test('Command Code watches its transcript tree and prunes non-transcript events'
     assert.equal(ignored(checkpoint), true);
     assert.equal(ignored(metadata), true);
     assert.equal(ignored(path.join(workspaceDir, 'removed.jsonl')), false);
+    // A removed directory, asked about as one, is kept whatever its name.
+    const asDirectory = { isDirectory: () => true };
+    const removedDir = path.join(projects, 'project.v1');
+    assert.equal(ignored(removedDir), true);
+    assert.equal(ignored(removedDir, asDirectory), false);
+    // An existing file's own stat still decides, whatever the hint says.
+    assert.equal(ignored(metadata, asDirectory), true);
   } finally {
     os.homedir = originalHomedir;
     delete require.cache[collectorPath];
