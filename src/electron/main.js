@@ -2684,15 +2684,18 @@ function localArchiveSourceDevice() {
 // The archive keeps a removed client's sessions so a later scan that reports
 // them again replaces them instead of adding to them. The worker's record
 // carries no session list, so the capture reads the restored one. A null from
-// the fetch means a newer record was already on its way; it has arrived by the
-// time the answer does, so the next attempt reads it.
-async function localArchiveSourceWithSessions() {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+// the fetch means the worker has moved past the record (or was replaced while
+// reconfiguring) and a newer one is on its way. Capturing without the list would
+// lose the client's history, so the change waits for that record or is refused.
+async function localArchiveSourceWithSessions({ timeoutMs = 15000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
     const source = localArchiveSourceDevice();
     const restored = await withLocalAllTimeSessions(source);
     if (restored || !source) return restored;
+    if (Date.now() >= deadline) throw new Error('This machine\'s usage is still loading. Try again in a moment.');
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
   }
-  return null;
 }
 
 function updateArchivedClientUsage(previousClients, nextClients, archiveSource) {
