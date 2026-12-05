@@ -302,3 +302,25 @@ test('a junction whose target is deleted and recreated is watched again', { skip
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('an error on a live handle reaches the error handler, so the host can fall back to polling', async () => {
+  const handles = [];
+  const fakeWatch = () => {
+    const handle = new (require('node:events').EventEmitter)();
+    handle.close = () => {};
+    handles.push(handle);
+    return handle;
+  };
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const { watcher, ready } = watched(base, { watch: fakeWatch });
+  const errors = [];
+  watcher.on('error', (error) => errors.push(error.code));
+  try {
+    await ready;
+    handles[0].emit('error', Object.assign(new Error('no space'), { code: 'ENOSPC' }));
+    assert.deepEqual(errors, ['ENOSPC']);
+  } finally {
+    await watcher.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

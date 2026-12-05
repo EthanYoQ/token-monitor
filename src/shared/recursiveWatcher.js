@@ -162,7 +162,12 @@ function createRecursiveWatcher(dirs, options = {}) {
       return;
     }
     watchers.set(root, watcher);
-    watcher.on('error', () => { if (watchers.get(root) === watcher) lose(root); });
+    // Forwarded so the host can fall back to polling on a resource error; the
+    // handle is unusable either way, so the root is re-armed like a deleted one.
+    watcher.on('error', (error) => {
+      emitter.emit('error', error);
+      if (watchers.get(root) === watcher) lose(root);
+    });
     if (appeared) report('addDir', root);
     void watchLinksUnder(root);
   }
@@ -234,7 +239,10 @@ function createRecursiveWatcher(dirs, options = {}) {
     }
     watchers.set(linkPath, watcher);
     links.set(linkPath, target);
-    watcher.on('error', () => { if (watchers.get(linkPath) === watcher) loseLink(linkPath); });
+    watcher.on('error', (error) => {
+      emitter.emit('error', error);
+      if (watchers.get(linkPath) === watcher) loseLink(linkPath);
+    });
     void watchLinksUnder(linkPath);
     return true;
   }
