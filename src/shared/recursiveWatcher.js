@@ -96,6 +96,12 @@ function createRecursiveWatcher(dirs, options = {}) {
       report('change', root);
       return;
     }
+    // Windows names the watched directory itself by its absolute (\\?\) path
+    // once it is deleted or moved, and repeats that until the handle closes.
+    if (path.isAbsolute(String(fileName))) {
+      if (eventType === 'rename') lose(root);
+      return;
+    }
     const filePath = path.join(root, String(fileName));
     if (ignored(filePath)) return;
     // A rename is how the OS reports a path appearing or disappearing; a
@@ -123,12 +129,16 @@ function createRecursiveWatcher(dirs, options = {}) {
     settle(filePath, false);
   }
 
+  function retryLater(root) {
+    retries.set(root, setTimeout(() => { retries.delete(root); arm(root, true); }, rootRetryMs));
+    retries.get(root).unref?.();
+  }
+
   function arm(root, appeared) {
     if (closed || watchers.has(root)) return;
     const stat = statOf(root);
     if (!stat || !stat.isDirectory()) {
-      retries.set(root, setTimeout(() => { retries.delete(root); arm(root, true); }, rootRetryMs));
-      retries.get(root).unref?.();
+      retryLater(root);
       return;
     }
     let watcher;
@@ -136,22 +146,27 @@ function createRecursiveWatcher(dirs, options = {}) {
       watcher = watchImpl(root, { recursive: true }, (eventType, fileName) => onRawEvent(root, eventType, fileName));
     } catch (error) {
       emitter.emit('error', error);
-      retries.set(root, setTimeout(() => { retries.delete(root); arm(root, true); }, rootRetryMs));
-      retries.get(root).unref?.();
+      retryLater(root);
       return;
     }
     watchers.set(root, watcher);
-    // A root that is deleted ends its watch with an error; it is re-armed once
-    // it exists again, as chokidar keeps watching a path that comes back.
-    watcher.on('error', () => {
-      if (watchers.get(root) !== watcher) return;
-      watchers.delete(root);
-      try { watcher.close(); } catch (_) {}
-      report('unlinkDir', root);
-      arm(root, true);
-    });
+    watcher.on('error', () => { if (watchers.get(root) === watcher) lose(root); });
     if (appeared) report('addDir', root);
     void watchLinksUnder(root);
+  }
+
+  // A deleted root ends its watch with an error or with renames of itself. Its
+  // handle is closed, which lets the pending delete finish, and it is re-armed
+  // once it exists again, as chokidar keeps watching a path that comes back.
+  function lose(root) {
+    if (links.has(root)) { unwatchLinksAt(root); return; }
+    const watcher = watchers.get(root);
+    if (!watcher) return;
+    watchers.delete(root);
+    try { watcher.close(); } catch (_) {}
+    unwatchLinksAt(root);
+    report('unlinkDir', root);
+    retryLater(root);
   }
 
   function isLink(filePath) {

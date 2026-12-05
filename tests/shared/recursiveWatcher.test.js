@@ -177,3 +177,33 @@ test('a file behind a junction inside the tree is reported under the junction pa
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('a deleted root that reports renames instead of an error is closed and re-armed when it returns', async () => {
+  const handles = [];
+  const fakeWatch = (_root, _options, listener) => {
+    const handle = new (require('node:events').EventEmitter)();
+    handle.closed = false;
+    handle.close = () => { handle.closed = true; };
+    handle.emitRaw = listener;
+    handles.push(handle);
+    return handle;
+  };
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const root = path.join(base, 'root');
+  fs.mkdirSync(root);
+  const { events, watcher, ready } = watched(root, { watch: fakeWatch, rootRetryMs: 50 });
+  try {
+    await ready;
+    fs.rmSync(root, { recursive: true });
+    for (let i = 0; i < 1000; i += 1) handles[0].emitRaw('rename', root);
+    assert.equal(handles[0].closed, true, 'the dead handle is closed');
+    assert.deepEqual(events, [['unlinkDir', '']], 'the loss is reported once, not per event');
+
+    fs.mkdirSync(root);
+    assert.ok(await until(() => handles.length === 2), 're-armed once the root exists again');
+    assert.deepEqual(events.at(-1), ['addDir', '']);
+  } finally {
+    await watcher.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
