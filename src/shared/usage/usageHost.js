@@ -285,7 +285,10 @@ function createUsageHostCoordinator(deps = {}) {
       }
       let spawned;
       try {
-        spawned = new WorkerClass(workerPath, { workerData });
+        // Every tick's garbage is short-lived, so a small nursery costs a few
+        // more scavenges and keeps tens of MB of young space from staying
+        // committed (measured with the main thread's matching flag in main.js).
+        spawned = new WorkerClass(workerPath, { workerData, resourceLimits: { maxYoungGenerationSizeMb: 4 } });
       } catch (error) {
         fallBack(error);
         resolveExit();
