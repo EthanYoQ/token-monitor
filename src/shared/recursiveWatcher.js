@@ -143,8 +143,13 @@ function createRecursiveWatcher(dirs, options = {}) {
     if (appeared) report('addDir', root);
   }
 
-  for (const root of roots) arm(root, false);
-  setImmediate(() => { if (!closed) emitter.emit('ready'); });
+  // Arm on the next turn, once the caller has attached its handlers: a root
+  // that fails to watch reports through 'error' (the host falls back to
+  // polling) instead of throwing out of construction with other roots open.
+  setImmediate(() => {
+    for (const root of roots) arm(root, false);
+    if (!closed) emitter.emit('ready');
+  });
 
   emitter.close = async () => {
     closed = true;

@@ -208,6 +208,8 @@ test('the pulled list completes its snapshot with the local record that snapshot
   // newer local list under the older snapshot's totals.
   assert.doesNotMatch(pull[1], /lastCollectedDevice/);
   assert.match(pull[1], /snapshotLocalDevices\.get\(stats\)/);
+  // A snapshot taken before the first local collection still shows the Hub's sessions.
+  assert.match(pull[1], /if \(hubSnapshot\.localDevice && !localDevice\) return null;/);
   const inject = main.match(/function injectLocalDeviceStatus\(stats\) \{([\s\S]*?)\n\}\n/);
   assert.match(inject[1], /if \(mode !== 'local'\) snapshotLocalDevices\.set\(stats, \{ localDevice: lastCollectedDevice \}\);\s*return stats;\s*$/);
 });

@@ -123,3 +123,29 @@ test('an event the OS reports without a name is a change of its root', { skip },
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a root that fails to watch reports an error to the attached handler, and close releases the others', async () => {
+  const closedRoots = [];
+  const fakeWatch = (root) => {
+    if (root.endsWith('b')) throw Object.assign(new Error('watch failed'), { code: 'EPERM' });
+    const handle = new (require('node:events').EventEmitter)();
+    handle.close = () => { closedRoots.push(root); };
+    return handle;
+  };
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const a = path.join(base, 'a');
+  const b = path.join(base, 'b');
+  fs.mkdirSync(a);
+  fs.mkdirSync(b);
+  try {
+    const watcher = createRecursiveWatcher([a, b], { watch: fakeWatch, rootRetryMs: 60000 });
+    const failed = new Promise((resolve) => watcher.on('error', async (error) => {
+      await watcher.close();
+      resolve(error);
+    }));
+    assert.equal((await failed).code, 'EPERM');
+    assert.deepEqual(closedRoots, [a]);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

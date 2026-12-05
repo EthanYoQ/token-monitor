@@ -3049,7 +3049,10 @@ function rendererAllTimeSessions(stats) {
     let sessions = complete.periods?.allTime?.sessions || {};
     if (hubSnapshot) {
       const localDevice = await withLocalAllTimeSessions(hubSnapshot.localDevice);
-      if (!localDevice) return null;
+      // Before the first local collection there is no record, and the Hub's
+      // month sessions are the whole list; only a record the worker moved past
+      // makes this snapshot stale.
+      if (hubSnapshot.localDevice && !localDevice) return null;
       sessions = mergedLocalAllTimeSessions(complete.periods, localDevice);
     }
     return projectModelAliasSessions(stats, sessions, aliases, { grouping });
