@@ -186,16 +186,17 @@ function createUsageHostCoordinator(deps = {}) {
       }
     }
 
-    // The worker keeps only the all-time map of the latest summary it sent, so a
-    // fetch is worth sending only for the token this host delivered last.
+    // The worker drops a summary's all-time map once a later one is accepted,
+    // so a fetch is worth sending only for the token this host accepted last.
+    // After a stop the owner turns late summaries away, and so does this.
     function deliveredSummary(summary) {
       const token = detachedSessionsToken(summary);
-      if (token) {
-        if (deliveredToken) sessionSources.delete(deliveredToken);
-        retireSessions(null);
-        deliveredToken = token;
-        sessionSources.set(token, fetchAllTimeSessions);
-      }
+      if (!token || stopped) return;
+      if (deliveredToken) sessionSources.delete(deliveredToken);
+      retireSessions(null);
+      deliveredToken = token;
+      sessionSources.set(token, fetchAllTimeSessions);
+      send({ type: 'accepted', token });
     }
 
     function fetchAllTimeSessions(token) {
@@ -394,7 +395,7 @@ function createUsageHostCoordinator(deps = {}) {
         // once would gain nothing, since the process exit takes the thread with
         // it, and would cost the worker its chance to stop the collector, which
         // is what terminates its tokscale subprocesses.
-        worker.postMessage({ type: 'stop', options: stopOptions });
+        worker.postMessage({ type: 'stop', options: stopOptions, keepToken: deliveredToken });
         stopTimer = setTimeout(terminate, stopGraceMs);
         stopTimer.unref?.();
       },

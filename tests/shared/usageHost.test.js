@@ -223,7 +223,7 @@ test('stop asks the worker to stop its collector, then terminates it once it has
   runtime.stop();
   runtime.stop();
 
-  assert.deepEqual(worker.posted.filter((message) => message.type === 'stop'), [{ type: 'stop', options: {} }]);
+  assert.deepEqual(worker.posted.filter((message) => message.type === 'stop'), [{ type: 'stop', options: {}, keepToken: null }]);
   assert.equal(worker.terminated, 0);
   assert.equal(runtime.getDiagnostics().state, 'stopped');
   worker.reply({ type: 'stopped' });
@@ -231,6 +231,26 @@ test('stop asks the worker to stop its collector, then terminates it once it has
   await runtime.whenIdle();
   assert.equal(await tick, undefined);
   assert.equal(await runtime.tick('late'), undefined);
+});
+
+test('a summary that arrives after stop does not displace the sessions of the last accepted one', async () => {
+  FakeWorker.reset();
+  const coordinator = createUsageHostCoordinator({ Worker: FakeWorker });
+  const runtime = coordinator.create(recorder().options);
+  await flush();
+  const worker = FakeWorker.last();
+  const summary = (token) => ({ allTime: { detachedSessions: { token } } });
+
+  worker.reply({ type: 'update', summary: summary('stop-race:A'), reason: 'watch' });
+  assert.deepEqual(worker.posted.filter((m) => m.type === 'accepted'), [{ type: 'accepted', token: 'stop-race:A' }]);
+  runtime.stop();
+  assert.equal(worker.posted.find((m) => m.type === 'stop').keepToken, 'stop-race:A');
+  worker.reply({ type: 'update', summary: summary('stop-race:B'), reason: 'watch' });
+  assert.equal(worker.posted.filter((m) => m.type === 'accepted').length, 1, 'a late summary is not accepted');
+
+  worker.reply({ type: 'stopped', detached: { token: 'stop-race:A', sessions: { 'codex:a': { totalTokens: 1 } } } });
+  assert.deepEqual(await fetchDetachedAllTimeSessions('stop-race:A'), { 'codex:a': { totalTokens: 1 } });
+  assert.equal(await fetchDetachedAllTimeSessions('stop-race:B'), null);
 });
 
 test('a worker that does not confirm its stop is terminated after the grace period', async () => {
@@ -255,7 +275,7 @@ test('the quit path lets the worker stop its collector rather than terminating i
 
   // Stopping the collector is what terminates its tokscale subprocesses; the
   // process exit then takes the thread with it.
-  assert.deepEqual(FakeWorker.last().posted.at(-1), { type: 'stop', options: { skipCloseWatchers: true } });
+  assert.deepEqual(FakeWorker.last().posted.at(-1), { type: 'stop', options: { skipCloseWatchers: true }, keepToken: null });
   assert.equal(FakeWorker.last().terminated, 0);
   FakeWorker.last().reply({ type: 'stopped' });
   await runtime.whenIdle();
