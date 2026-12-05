@@ -85,32 +85,25 @@ test('limits-only updates preserve usage updatedAt and usage metadata', () => {
   assert.equal(record.wslStatus.state, 'active');
   assert.equal(record.limits.updatedAt, '2026-07-21T01:05:00.000Z');
 
-  record.today.totalTokens = 999;
+  assert.throws(() => { record.today.totalTokens = 999; }, TypeError);
   assert.equal(state.getSnapshot().today.totalTokens, 10);
 });
 
 // Carried fields are shared between successive usage parts rather than copied
-// on every tick, so this pins that nothing handed in or out can reach them: the
-// observer keeps what it is given (the Hub queue does), and the input stays the
-// caller's.
-test('published records and inputs never reach the state later records carry forward', () => {
+// on every tick, so nothing handed out may write into them: the observer keeps
+// what it is given (the Hub queue does), and a write must fail loudly.
+test('published records are frozen, so the state later records carry forward cannot change', () => {
   const emitted = [];
   const state = createDeviceState({ onRecord: (record) => emitted.push(record) });
-  const summary = usage();
-  const limitsInput = limits();
-  state.updateUsage(summary, 'interval');
-  state.updateLimits(limitsInput, 'scheduled');
+  state.updateUsage(usage(), 'interval');
+  state.updateLimits(limits(), 'scheduled');
 
   for (const record of emitted) {
-    record.month.totalTokens = 999;
-    record.allTime.totalTokens = 999;
-    record.history.daily[0].tokens = 999;
-    record.clientStatus.codex = 'missing';
+    assert.throws(() => { record.month.totalTokens = 999; }, TypeError);
+    assert.throws(() => { record.history.daily[0].tokens = 999; }, TypeError);
+    assert.throws(() => { record.clientStatus.codex = 'missing'; }, TypeError);
   }
-  emitted[1].limits.providers[0].status = 'mutated';
-  summary.month.totalTokens = 888;
-  summary.history.daily[0].tokens = 888;
-  limitsInput.providers[0].status = 'mutated';
+  assert.throws(() => { emitted[1].limits.providers[0].status = 'mutated'; }, TypeError);
 
   const preview = state.updateUsage({
     updatedAt: '2026-07-21T01:00:01.000Z',
@@ -122,14 +115,16 @@ test('published records and inputs never reach the state later records carry for
   assert.equal(preview.clientStatus.codex, 'active');
   assert.equal(preview.limits.providers[0].status, 'ok');
   assert.equal(emitted[2], preview);
+  assert.equal(preview.month, emitted[0].month, 'a carried period is shared, not copied');
+});
 
-  preview.month.totalTokens = 777;
-  preview.history.daily[0].tokens = 777;
-  const snapshot = state.getSnapshot();
-  assert.equal(snapshot.today.totalTokens, 11);
-  assert.equal(snapshot.month.totalTokens, 20);
-  assert.equal(snapshot.history.daily[0].tokens, 10);
-  assert.notEqual(snapshot.history, preview.history);
+test('a limits update is copied from the caller before it is frozen', () => {
+  const state = createDeviceState();
+  state.updateUsage(usage(), 'interval');
+  const limitsInput = limits();
+  state.updateLimits(limitsInput, 'scheduled');
+  limitsInput.providers[0].status = 'mutated';
+  assert.equal(state.getSnapshot().limits.providers[0].status, 'ok');
 });
 
 test('partial usage previews carry broader periods and optional usage state', () => {
