@@ -163,6 +163,18 @@
     return textValue(session?.sessionKind) === 'background-review';
   }
 
+  function codexReviewTokensByModel(period) {
+    const totals = new Map();
+    for (const session of Object.values(period?.sessions || {})) {
+      if (session?.client !== 'codex' || !isBackgroundReviewSession(session)) continue;
+      for (const [model, tokens] of Object.entries(session.models || {})) {
+        const value = finiteNumber(tokens);
+        if (value > 0) totals.set(model, (totals.get(model) || 0) + value);
+      }
+    }
+    return totals;
+  }
+
   function nativeSessionRow(session, key, options, now) {
     const periodTokenDataUnavailable = session?.periodTokenDataUnavailable === true;
     // Native telemetry is cumulative for a resumed Branch, but it remains a
@@ -265,6 +277,7 @@
           activityState,
           context: sessionContextForRow(session, now),
           client,
+          modelLabel,
           backgroundReview: isBackgroundReviewSession(session) || undefined,
           sortTime: sessionTimestampValue(session),
           title: `${clientLabel} session${sessionIdLabel(sessionId) ? ` ${sessionIdLabel(sessionId)}` : ''}`
@@ -296,7 +309,7 @@
     const summary = {
       key: 'session-group:codex-auto-review',
       kind: 'summary',
-      name: options.label || 'Codex Auto Review',
+      name: options.label || 'Codex Reviews',
       subtitle: typeof options.summaryLabel === 'function'
         ? options.summaryLabel({
           count: reviews.length,
@@ -342,6 +355,7 @@
   return {
     applyBreakdownRowSemantics,
     archivedSessionCount,
+    codexReviewTokensByModel,
     compactSessionTime,
     groupBackgroundReviewRows,
     handleBreakdownRowKeydown,
