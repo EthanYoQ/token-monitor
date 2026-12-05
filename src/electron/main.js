@@ -2681,11 +2681,25 @@ function localArchiveSourceDevice() {
   });
 }
 
-function updateArchivedClientUsage(previousClients, nextClients) {
+// The archive keeps a removed client's sessions so a later scan that reports
+// them again replaces them instead of adding to them. The worker's record
+// carries no session list, so the capture reads the restored one. A null from
+// the fetch means a newer record was already on its way; it has arrived by the
+// time the answer does, so the next attempt reads it.
+async function localArchiveSourceWithSessions() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const source = localArchiveSourceDevice();
+    const restored = await withLocalAllTimeSessions(source);
+    if (restored || !source) return restored;
+  }
+  return null;
+}
+
+function updateArchivedClientUsage(previousClients, nextClients, archiveSource) {
   const removedClients = removedTrackedClients(previousClients, nextClients);
   let archive = pruneArchivedClientUsage(settings.archivedClientUsage, nextClients);
   if (removedClients.length > 0) {
-    archive = captureArchivedClientUsage(archive, localArchiveSourceDevice(), removedClients);
+    archive = captureArchivedClientUsage(archive, archiveSource, removedClients);
   }
   settings.archivedClientUsage = archive;
 }
@@ -7046,13 +7060,14 @@ app.whenReady().then(() => {
   // pausing the session archive must not be reported done while the worker can
   // still capture under the old value.
   ipcMain.handle('settings:update', async (_event, patch) => {
-    const result = applySettingsPatch(patch);
+    const archiveSource = patch && Object.hasOwn(patch, 'clients') ? await localArchiveSourceWithSessions() : null;
+    const result = applySettingsPatch(patch, { archiveSource });
     await latestUsageHost?.transformSettingsApplied?.();
     return result;
   });
   // The settings:update body, named so a credential save persists through the
   // exact same normalization, runtime reconfigure and limit invalidation.
-  function applySettingsPatch(patch) {
+  function applySettingsPatch(patch, { archiveSource = null } = {}) {
     credentialCommands.noteSettingsPatch(patch);
     const previousSettingsState = settings;
     const previousRuntimeSettings = JSON.parse(JSON.stringify(settings));
@@ -7239,7 +7254,7 @@ app.whenReady().then(() => {
         : normalizeCustomPricingSetting(settings.customModelPricing)
     }, windowBehaviorSelection(normalizedPatch));
     settings.archivedClientUsage = normalizeArchivedClientUsage(settings.archivedClientUsage);
-    if (settings.clients !== previousClients) updateArchivedClientUsage(previousClients, settings.clients);
+    if (settings.clients !== previousClients) updateArchivedClientUsage(previousClients, settings.clients, archiveSource);
     delete settings.edgeDrawerEnabled;
     try {
       saveSettings({ throwOnError: true });

@@ -63,5 +63,8 @@ test('saving settings waits until a worker-hosted transform has applied them', (
   const start = main.indexOf("ipcMain.handle('settings:update', async (_event, patch) => {");
   assert.ok(start >= 0, 'settings:update handler not found or not async');
   const body = main.slice(start, main.indexOf('\n  });', start));
-  assert.ok(body.indexOf('applySettingsPatch(patch)') < body.indexOf('await latestUsageHost?.transformSettingsApplied?.()'));
+  assert.ok(body.indexOf('applySettingsPatch(patch, { archiveSource })') < body.indexOf('await latestUsageHost?.transformSettingsApplied?.()'));
+  // Removing a client archives its sessions, which the worker's record no longer carries.
+  assert.ok(body.indexOf('await localArchiveSourceWithSessions()') >= 0);
+  assert.ok(body.indexOf('await localArchiveSourceWithSessions()') < body.indexOf('applySettingsPatch(patch, { archiveSource })'));
 });
