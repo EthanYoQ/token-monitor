@@ -41,6 +41,7 @@ Only the app, agent and packaging scripts run `ensure:tokscale`, which installs 
 
 - There is no cooldown on top of the debounce, because the product promises 3–5 s updates.
 - The self-synced tokscale cache dirs (cursor, antigravity) are not watched: only our own syncs write them, so watching them re-triggers forever. Antigravity's source roots are watched, because tokscale only reads them.
+- Reading a SQLite database still makes Windows report a `change` on its `-wal` (and `-shm`) with nothing written. For the clients whose databases tokscale opens itself (`SELF_WATCHED_SQLITE_SIDECAR_CLIENTS`), `-shm` events are dropped and a `.db`/`-wal` `change` whose size and mtime match the last one seen is dropped too; otherwise every scan schedules the next one.
 - `resolveWatchUsePolling()` owns the native-vs-polling default (`TOKEN_MONITOR_WATCH_POLLING` overrides it). Descriptor exhaustion (`ENOSPC`/`EMFILE`/`ENFILE`) rebuilds the watcher on polling, sticky for the process.
 - The watcher runs in a worker thread (`src/shared/watcherHost.js`), because chokidar's synchronous `close()` froze the widget on every root change. Roots, attribution, debouncing and tick decisions stay on the owning thread. Do not replace worker recycling with `unwatch()`: it keeps the descriptors. Watch-behaviour tests pin the in-process host with `TOKEN_MONITOR_WATCH_IN_PROCESS` via `tests/helpers/watchHost.js`.
 

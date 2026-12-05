@@ -3276,6 +3276,92 @@ test('a zcode shm event does not spawn a scan while a -wal change still does', a
   }
 });
 
+test('a zcode -wal change scans only when the file actually moved', async () => {
+  const tmp = withTmpHome([path.join('.zcode', 'cli', 'db')]);
+  const originalHomedir = os.homedir;
+  const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;
+  os.homedir = () => tmp;
+  process.env.TOKEN_MONITOR_SHARED_DIR = tmp;
+
+  const chokidar = require('chokidar');
+  const originalWatch = chokidar.watch;
+  let watchHandler = null;
+  chokidar.watch = () => {
+    const watcher = {
+      on(event, handler) {
+        if (event === 'all') watchHandler = handler;
+        return watcher;
+      },
+      close() {}
+    };
+    return watcher;
+  };
+
+  const childProcess = require('node:child_process');
+  const originalSpawn = childProcess.spawn;
+  const calls = [];
+  childProcess.spawn = recordingSpawn(calls);
+
+  const wal = path.join(tmp, '.zcode', 'cli', 'db', 'db.sqlite-wal');
+  fs.writeFileSync(wal, 'a');
+  let handle = null;
+  try {
+    const { startCollector } = freshCollector();
+    const updates = [];
+    handle = startCollector({
+      clients: 'zcode',
+      allTimeSince: '2024-01-01',
+      commandTimeoutMs: 5000,
+      deviceId: 'test-device',
+      agentVersion: 'test',
+      intervalMs: 60 * 60 * 1000,
+      watchEnabled: true,
+      watchUsePolling: false,
+      watchTriggersCollection: true,
+      watchDebounceMs: 10,
+      limitsEnabled: false,
+      historyEnabled: false,
+      anchorPersistenceEnabled: false,
+      onUpdate: (summary, reason) => updates.push({ summary, reason })
+    });
+    await waitForCondition(() => updates.length === 1);
+
+    let before = calls.length;
+    watchHandler('change', wal);
+    await waitForCondition(() => calls.length > before, 4000);
+    assert.ok(calls.length > before, 'the first change seen for a -wal still scans');
+    await waitForCondition(() => updates.length === 2, 4000);
+
+    before = calls.length;
+    watchHandler('change', wal);
+    await new Promise((resolve) => { setTimeout(resolve, 120); });
+    assert.equal(calls.length, before, 'a -wal change with the same size and mtime must not scan again');
+
+    fs.appendFileSync(wal, 'b');
+    watchHandler('change', wal);
+    await waitForCondition(() => calls.length > before, 4000);
+    assert.ok(calls.length > before, 'a -wal that grew must scan');
+    await waitForCondition(() => updates.length === 3, 4000);
+
+    before = calls.length;
+    const { mtime } = fs.statSync(wal);
+    fs.writeFileSync(wal, 'cd');
+    fs.utimesSync(wal, mtime, new Date(mtime.getTime() + 1000));
+    watchHandler('change', wal);
+    await waitForCondition(() => calls.length > before, 4000);
+    assert.ok(calls.length > before, 'a same-size -wal rewrite with a newer mtime must scan');
+  } finally {
+    if (handle) handle.stop();
+    childProcess.spawn = originalSpawn;
+    chokidar.watch = originalWatch;
+    os.homedir = originalHomedir;
+    if (originalSharedDir === undefined) delete process.env.TOKEN_MONITOR_SHARED_DIR;
+    else process.env.TOKEN_MONITOR_SHARED_DIR = originalSharedDir;
+    delete require.cache[collectorPath];
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('collector preserves Qoder CN while publishing other clients after a bounded SQLite read fails', async () => {
   const tmp = withTmpHome([]);
   const originalSharedDir = process.env.TOKEN_MONITOR_SHARED_DIR;

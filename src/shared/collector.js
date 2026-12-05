@@ -2784,6 +2784,40 @@ function isSelfWatchSqliteSidecarEvent(filePath, rootsByClient = {}) {
     .some((root) => resolved.startsWith(path.resolve(root) + path.sep)));
 }
 
+// The same clients' scans also open every database and its -wal, and on Windows
+// that open is reported as a change although neither file is written: 459
+// Antigravity CLI conversations produced a -wal change each per scan with size
+// and mtime untouched, and each batch scheduled the next scan, so the loop ran
+// every 2-3 s with nothing new to read. A real write moves the mtime, so an
+// event whose size and mtime match the last one seen carries no new data.
+function createSelfWatchSqliteChangeFilter(rootsByClient = {}) {
+  const roots = SELF_WATCHED_SQLITE_SIDECAR_CLIENTS
+    .flatMap((client) => rootsByClient[client] || [])
+    .map((root) => path.resolve(root) + path.sep);
+  const seen = new Map();
+  return function isUnchangedSelfWatchSqliteEvent(event, filePath) {
+    if (roots.length === 0 || !filePath) return false;
+    if (!/\.(?:db|sqlite|sqlite3)(?:-wal)?$/.test(path.basename(String(filePath)))) return false;
+    const resolved = path.resolve(filePath);
+    if (!roots.some((root) => resolved.startsWith(root))) return false;
+    if (event === 'unlink') {
+      seen.delete(resolved);
+      return false;
+    }
+    let signature;
+    try {
+      const stat = fs.statSync(resolved);
+      signature = `${stat.size}:${stat.mtimeMs}`;
+    } catch (_) {
+      seen.delete(resolved);
+      return false;
+    }
+    const unchanged = event === 'change' && seen.get(resolved) === signature;
+    seen.set(resolved, signature);
+    return unchanged;
+  };
+}
+
 function startCollector(options) {
   const {
     clients, allTimeSince, commandTimeoutMs, deviceId, agentVersion, agentRuntime,
@@ -3540,6 +3574,7 @@ function startCollector(options) {
       log('No watchable client data directories found; relying on fallback interval only.');
       return;
     }
+    const isUnchangedSelfWatchSqliteEvent = createSelfWatchSqliteChangeFilter(rootsByClient);
     function handleWatchEvent(event, filePath) {
       // The quit path leaves the watcher open (see stop), so events can still
       // arrive after the collector is done with them.
@@ -3548,6 +3583,7 @@ function startCollector(options) {
       // the collector cannot re-trigger itself. See
       // SELF_WATCHED_SQLITE_SIDECAR_CLIENTS for the measured per-client evidence.
       if (isSelfWatchSqliteSidecarEvent(filePath, rootsByClient)) return;
+      if (isUnchangedSelfWatchSqliteEvent(event, filePath)) return;
       if (path.basename(filePath) === `${PAGEKIN_DB}-shm`
         && (rootsByClient.pagekin || []).includes(path.dirname(filePath))) return;
       activityRevision += 1;
