@@ -521,7 +521,12 @@ const diagnosticJournal = createDiagnosticJournal();
 const recoverMacWidgetLaunchServicesRegistration = createMacWidgetLaunchServicesRecovery();
 
 app.setName(APP_NAME);
-if (process.platform === 'win32') app.setAppUserModelId('com.javis.tokenmonitor');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.javis.tokenmonitor');
+  // DWM composites the Acrylic/Mica backdrop itself, so the widget's small,
+  // mostly static UI loses nothing visible without a GPU process (~80 MB).
+  app.disableHardwareAcceleration();
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.exit(0);
