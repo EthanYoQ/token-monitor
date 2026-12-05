@@ -116,7 +116,9 @@ async function stop(options) {
   // The store is closed only once no tick is left to capture into it.
   try { await collector.whenIdle(); } catch (_) {}
   try { store.close(); } catch (_) {}
-  post({ type: 'stopped', diagnostics: diagnostics() });
+  // The owner's last record still points at this map until a replacement
+  // worker publishes, so it leaves with the worker instead of with it.
+  post({ type: 'stopped', diagnostics: diagnostics(), detached });
 }
 
 parentPort.on('message', (message) => {

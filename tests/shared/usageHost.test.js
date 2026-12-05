@@ -440,10 +440,20 @@ test('round trip through a real worker thread: transform, archive capture and st
   runtime.stop();
   await runtime.whenIdle();
   assert.equal(inProcess.started.length, 0);
-  assert.equal(await fetchDetachedAllTimeSessions(allTime.detachedSessions.token), null, 'a stopped worker answers null');
+  const kept = await fetchDetachedAllTimeSessions(allTime.detachedSessions.token);
+  assert.equal(kept['codex:c1'].totalTokens, 120, 'the last record stays readable after its worker stops');
   const archive = readSessionUsageArchiveSnapshot();
   // Written by the worker's store, read back from disk here.
   assert.equal(archive.sessions['codex:c1'].periods.allTime.totalTokens, 120);
+
+  const replacement = coordinator.create({ ...options, dailyHistoryArchiveWriteEnabled: () => false }, {
+    transformSettings: { projectsEnabled: false },
+    agentPidPath: path.join(sharedDir, 'no-agent.pid')
+  });
+  assert.equal(await replacement.tick('watch'), true);
+  assert.equal(await fetchDetachedAllTimeSessions(allTime.detachedSessions.token), null, 'the replacement\'s record releases it');
+  replacement.stop();
+  await replacement.whenIdle();
 });
 
 test('a real worker transforms with the settings it was handed, not its own defaults', async () => {

@@ -2684,18 +2684,16 @@ function localArchiveSourceDevice() {
 // The archive keeps a removed client's sessions so a later scan that reports
 // them again replaces them instead of adding to them. The worker's record
 // carries no session list, so the capture reads the restored one. A null from
-// the fetch means the worker has moved past the record (or was replaced while
-// reconfiguring) and a newer one is on its way. Capturing without the list would
-// lose the client's history, so the change waits for that record or is refused.
-async function localArchiveSourceWithSessions({ timeoutMs = 15000 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
+// the fetch means a newer summary was already posted when the request left, and
+// it is handled before the reply, so the next attempt reads that one. Capturing
+// without the list would lose the client's history, so the change is refused.
+async function localArchiveSourceWithSessions() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     const source = localArchiveSourceDevice();
     const restored = await withLocalAllTimeSessions(source);
     if (restored || !source) return restored;
-    if (Date.now() >= deadline) throw new Error('This machine\'s usage is still loading. Try again in a moment.');
-    await new Promise((resolve) => { setTimeout(resolve, 250); });
   }
+  throw new Error('This machine\'s usage is still loading. Try again in a moment.');
 }
 
 function updateArchivedClientUsage(previousClients, nextClients, archiveSource) {
@@ -7062,11 +7060,19 @@ app.whenReady().then(() => {
   // Resolves only once a worker-hosted transform runs with the saved settings:
   // pausing the session archive must not be reported done while the worker can
   // still capture under the old value.
-  ipcMain.handle('settings:update', async (_event, patch) => {
-    const archiveSource = patch && Object.hasOwn(patch, 'clients') ? await localArchiveSourceWithSessions() : null;
-    const result = applySettingsPatch(patch, { archiveSource });
-    await latestUsageHost?.transformSettingsApplied?.();
-    return result;
+  // Saves run one at a time: a removal reads the record while it waits for the
+  // session list, and a save landing in that gap would be overwritten.
+  let settingsUpdates = Promise.resolve();
+  ipcMain.handle('settings:update', (_event, patch) => {
+    const run = settingsUpdates.then(async () => {
+      const removes = patch && Object.hasOwn(patch, 'clients') && removedTrackedClients(settings.clients, clientsCsvForSetting(patch.clients, '')).length > 0;
+      const archiveSource = removes ? await localArchiveSourceWithSessions() : null;
+      const result = applySettingsPatch(patch, { archiveSource });
+      await latestUsageHost?.transformSettingsApplied?.();
+      return result;
+    });
+    settingsUpdates = run.catch(() => {});
+    return run;
   });
   // The settings:update body, named so a credential save persists through the
   // exact same normalization, runtime reconfigure and limit invalidation.

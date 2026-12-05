@@ -79,6 +79,15 @@ function createUsageHostCoordinator(deps = {}) {
   // Settles once the most recently created runtime's worker has exited, or once
   // that runtime has given up on starting one.
   let previousExit = Promise.resolve();
+  // The map a stopped worker handed back with its last summary. The owner's
+  // record keeps pointing at it until the worker that replaces it delivers one.
+  let retiredSessions = null;
+
+  function retireSessions(detached) {
+    if (retiredSessions) sessionSources.delete(retiredSessions.token);
+    retiredSessions = detached;
+    if (detached) sessionSources.set(detached.token, () => Promise.resolve(detached.sessions));
+  }
 
   // `host` carries what the worker needs that is not a collector option:
   //   transformSettings   the settings the usage transform reads
@@ -183,6 +192,7 @@ function createUsageHostCoordinator(deps = {}) {
       const token = detachedSessionsToken(summary);
       if (token) {
         if (deliveredToken) sessionSources.delete(deliveredToken);
+        retireSessions(null);
         deliveredToken = token;
         sessionSources.set(token, fetchAllTimeSessions);
       }
@@ -245,6 +255,11 @@ function createUsageHostCoordinator(deps = {}) {
           settingsAcks.shift()?.();
           return;
         case 'stopped':
+          if (message.detached && message.detached.token === deliveredToken) {
+            sessionSources.delete(deliveredToken);
+            deliveredToken = null;
+            retireSessions(message.detached);
+          }
           terminate();
           return;
         default:

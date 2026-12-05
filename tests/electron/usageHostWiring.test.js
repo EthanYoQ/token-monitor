@@ -60,11 +60,14 @@ test('a settings change reaches the running worker as soon as it is saved', () =
 });
 
 test('saving settings waits until a worker-hosted transform has applied them', () => {
-  const start = main.indexOf("ipcMain.handle('settings:update', async (_event, patch) => {");
-  assert.ok(start >= 0, 'settings:update handler not found or not async');
+  const start = main.indexOf("ipcMain.handle('settings:update', (_event, patch) => {");
+  assert.ok(start >= 0, 'settings:update handler not found');
   const body = main.slice(start, main.indexOf('\n  });', start));
   assert.ok(body.indexOf('applySettingsPatch(patch, { archiveSource })') < body.indexOf('await latestUsageHost?.transformSettingsApplied?.()'));
   // Removing a client archives its sessions, which the worker's record no longer carries.
   assert.ok(body.indexOf('await localArchiveSourceWithSessions()') >= 0);
   assert.ok(body.indexOf('await localArchiveSourceWithSessions()') < body.indexOf('applySettingsPatch(patch, { archiveSource })'));
+  // Only a removal waits for the list, and saves queue behind one another.
+  assert.ok(body.includes("removedTrackedClients(settings.clients, clientsCsvForSetting(patch.clients, '')).length > 0"));
+  assert.ok(body.includes('settingsUpdates = run.catch(() => {});'));
 });
