@@ -124,7 +124,7 @@ test('an event the OS reports without a name is a change of its root', { skip },
   }
 });
 
-test('a root that fails to watch reports an error to the attached handler, and close releases the others', async () => {
+test('a root that fails to watch reports an error to the attached handler, and close releases the others', { timeout: 5000 }, async () => {
   const closedRoots = [];
   const fakeWatch = (root) => {
     if (root.endsWith('b')) throw Object.assign(new Error('watch failed'), { code: 'EPERM' });
@@ -202,6 +202,53 @@ test('a deleted root that reports renames instead of an error is closed and re-a
     fs.mkdirSync(root);
     assert.ok(await until(() => handles.length === 2), 're-armed once the root exists again');
     assert.deepEqual(events.at(-1), ['addDir', '']);
+  } finally {
+    await watcher.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('two junctions to one directory are both watched, and a junction back to an ancestor is not followed', { skip }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const root = path.join(base, 'root');
+  const shared = path.join(base, 'shared');
+  fs.mkdirSync(root);
+  fs.mkdirSync(shared);
+  fs.symlinkSync(shared, path.join(root, 'first'), 'junction');
+  fs.symlinkSync(shared, path.join(root, 'second'), 'junction');
+  fs.symlinkSync(root, path.join(root, 'loop'), 'junction');
+  const { events, watcher, ready } = watched(root);
+  try {
+    await ready;
+    await wait(300);
+    fs.rmSync(path.join(root, 'first'));
+    await wait(200);
+    events.length = 0;
+    fs.writeFileSync(path.join(shared, 'usage.jsonl'), 'x');
+    assert.ok(await until(() => events.some(([e, p]) => e === 'add' && p === path.join('second', 'usage.jsonl'))), 'the surviving alias still reports');
+    assert.ok(!events.some(([, p]) => p.startsWith(path.join('loop', 'loop'))), 'the loop is not followed into itself');
+  } finally {
+    await watcher.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('a junction that fails to watch reports the error to the attached handler', { skip, timeout: 5000 }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-rw-'));
+  const root = path.join(base, 'root');
+  fs.mkdirSync(root);
+  fs.mkdirSync(path.join(base, 'target'));
+  fs.symlinkSync(path.join(base, 'target'), path.join(root, 'linked'), 'junction');
+  const fakeWatch = (watchPath, _options, _listener) => {
+    if (watchPath.endsWith('linked')) throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    const handle = new (require('node:events').EventEmitter)();
+    handle.close = () => {};
+    return handle;
+  };
+  const watcher = createRecursiveWatcher([root], { watch: fakeWatch });
+  try {
+    const error = await new Promise((resolve) => watcher.on('error', resolve));
+    assert.equal(error.code, 'EMFILE');
   } finally {
     await watcher.close();
     fs.rmSync(base, { recursive: true, force: true });

@@ -191,17 +191,30 @@ function createRecursiveWatcher(dirs, options = {}) {
     }
   }
 
+  // A link whose target contains the link itself, or a link it was reached
+  // through, would be followed forever. Two links to the same place are both
+  // watched, as chokidar watches both, so either can go away on its own.
+  function leadsBackToItself(linkPath, target) {
+    const within = (dir, parent) => dir === parent || dir.startsWith(parent + path.sep);
+    let realParent;
+    try { realParent = fs.realpathSync(path.dirname(linkPath)); } catch (_) { return true; }
+    if (within(realParent, target)) return true;
+    for (const [outer, outerTarget] of links) {
+      if (linkPath.startsWith(outer + path.sep) && within(outerTarget, target)) return true;
+    }
+    return false;
+  }
+
   function armLink(linkPath) {
     if (closed || watchers.has(linkPath)) return;
     let target;
     try { target = fs.realpathSync(linkPath); } catch (_) { return; }
-    // A link back into a tree already watched through another link would
-    // otherwise be followed forever.
-    if ([...links.values()].includes(target) || !statOf(target)?.isDirectory()) return;
+    if (!statOf(target)?.isDirectory() || leadsBackToItself(linkPath, target)) return;
     let watcher;
     try {
       watcher = watchImpl(linkPath, { recursive: true }, (eventType, fileName) => onRawEvent(linkPath, eventType, fileName));
-    } catch (_) {
+    } catch (error) {
+      emitter.emit('error', error);
       return;
     }
     watchers.set(linkPath, watcher);
