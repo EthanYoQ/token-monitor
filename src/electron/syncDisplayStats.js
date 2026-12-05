@@ -3,6 +3,7 @@
 const { aggregateDevices, normalizeDeviceRecord, normalizePeriod } = require('../shared/usage');
 const { deviceHistoryRevision } = require('../shared/history');
 const { pickRecentUsageActivity } = require('../shared/trayText');
+const { withRecentAllTimeSessions } = require('../shared/usage/detachedSessions');
 
 function hasOwn(object, key) {
   return Object.prototype.hasOwnProperty.call(object || {}, key);
@@ -26,12 +27,13 @@ function attachLocalNativeViews(stats, localDevice) {
   // The tray's recent provider is a local-only presentation projection. Build
   // it here, before the renderer sees cross-device aggregate sessions, and
   // never add it to the device record or Hub payload.
+  const periods = localDevice?.periods || {
+    today: localDevice?.today,
+    month: localDevice?.month,
+    allTime: localDevice?.allTime
+  };
   const activity = pickRecentUsageActivity({
-    periods: localDevice?.periods || {
-      today: localDevice?.today,
-      month: localDevice?.month,
-      allTime: localDevice?.allTime
-    },
+    periods: { ...periods, allTime: withRecentAllTimeSessions(periods.allTime) },
     nativeSessions: localDevice?.nativeSessions
   });
   if (activity) stats.localRecentUsageActivity = activity;
@@ -173,7 +175,11 @@ function composeLocalSyncSummary(hubStats, localDevice, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
   const summary = composeLocalSyncStats(hubStats, localDevice, { nowMs, allTimeSessions: false });
   if (summary && summary !== hubStats) {
-    completions.set(summary, { compose: () => composeLocalSyncStats(hubStats, localDevice, { nowMs }), complete: null });
+    completions.set(summary, {
+      localDevice,
+      compose: (device) => composeLocalSyncStats(hubStats, device, { nowMs }),
+      complete: null
+    });
   }
   return summary;
 }
@@ -183,24 +189,42 @@ function composeLocalSyncSummary(hubStats, localDevice, options = {}) {
 // to its completion when that is asked for.
 function composeLocalOnlySummary(localDevice, finish, options = {}) {
   const nowMs = options.nowMs ?? Date.now();
-  const compose = (normalizeRecord) => finish(aggregateDevices([localDevice], 0, nowMs, { normalizeRecord }));
+  const compose = (normalizeRecord, device = localDevice) => finish(aggregateDevices([device], 0, nowMs, { normalizeRecord }));
   const summary = compose(normalizedLocalSummary);
-  completions.set(summary, { compose: () => compose(normalizedLocalRecord), complete: null });
+  completions.set(summary, {
+    localDevice,
+    compose: (device) => compose(normalizedLocalRecord, device),
+    complete: null
+  });
   return summary;
 }
 
-// Any other stats object is already complete and comes back as it is.
-function completeLocalSyncStats(stats) {
+// Any other stats object is already complete and comes back as it is. A record
+// whose all-time sessions stayed in the usage worker completes only with the
+// copy restored from it, passed as `localDevice` (see detachedSessions.js).
+function completeLocalSyncStats(stats, localDevice) {
   const entry = stats && typeof stats === 'object' ? completions.get(stats) : null;
   if (!entry) return stats;
-  if (!entry.complete) entry.complete = entry.compose();
+  const device = localDevice || entry.localDevice;
+  if (!entry.complete || entry.completeDevice !== device) {
+    entry.complete = entry.compose(device);
+    entry.completeDevice = device;
+  }
   return entry.complete;
+}
+
+// The local record a summary was composed from, or null for stats that are
+// already complete.
+function completionLocalDevice(stats) {
+  const entry = stats && typeof stats === 'object' ? completions.get(stats) : null;
+  return entry ? entry.localDevice : null;
 }
 
 module.exports = {
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
+  completionLocalDevice,
   composeLocalOnlySummary,
   composeLocalSyncStats,
   composeLocalSyncSummary

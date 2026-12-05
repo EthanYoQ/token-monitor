@@ -14,6 +14,7 @@ process.on('exit', () => { try { fs.rmSync(sharedDir, { recursive: true, force: 
 const {
   createUsageHost,
   createUsageHostCoordinator,
+  fetchDetachedAllTimeSessions,
   usageWorkerRequested
 } = require('../../src/shared/usage/usageHost');
 const { readSessionUsageArchiveSnapshot } = require('../../src/shared/usage/sessionUsageArchiveStore');
@@ -222,7 +223,7 @@ test('stop asks the worker to stop its collector, then terminates it once it has
   runtime.stop();
   runtime.stop();
 
-  assert.deepEqual(worker.posted.filter((message) => message.type === 'stop'), [{ type: 'stop', options: {} }]);
+  assert.deepEqual(worker.posted.filter((message) => message.type === 'stop'), [{ type: 'stop', options: {}, keepToken: null }]);
   assert.equal(worker.terminated, 0);
   assert.equal(runtime.getDiagnostics().state, 'stopped');
   worker.reply({ type: 'stopped' });
@@ -230,6 +231,26 @@ test('stop asks the worker to stop its collector, then terminates it once it has
   await runtime.whenIdle();
   assert.equal(await tick, undefined);
   assert.equal(await runtime.tick('late'), undefined);
+});
+
+test('a summary that arrives after stop does not displace the sessions of the last accepted one', async () => {
+  FakeWorker.reset();
+  const coordinator = createUsageHostCoordinator({ Worker: FakeWorker });
+  const runtime = coordinator.create(recorder().options);
+  await flush();
+  const worker = FakeWorker.last();
+  const summary = (token) => ({ allTime: { detachedSessions: { token } } });
+
+  worker.reply({ type: 'update', summary: summary('stop-race:A'), reason: 'watch' });
+  assert.deepEqual(worker.posted.filter((m) => m.type === 'accepted'), [{ type: 'accepted', token: 'stop-race:A' }]);
+  runtime.stop();
+  assert.equal(worker.posted.find((m) => m.type === 'stop').keepToken, 'stop-race:A');
+  worker.reply({ type: 'update', summary: summary('stop-race:B'), reason: 'watch' });
+  assert.equal(worker.posted.filter((m) => m.type === 'accepted').length, 1, 'a late summary is not accepted');
+
+  worker.reply({ type: 'stopped', detached: { token: 'stop-race:A', sessions: { 'codex:a': { totalTokens: 1 } } } });
+  assert.deepEqual(await fetchDetachedAllTimeSessions('stop-race:A'), { 'codex:a': { totalTokens: 1 } });
+  assert.equal(await fetchDetachedAllTimeSessions('stop-race:B'), null);
 });
 
 test('a worker that does not confirm its stop is terminated after the grace period', async () => {
@@ -254,7 +275,7 @@ test('the quit path lets the worker stop its collector rather than terminating i
 
   // Stopping the collector is what terminates its tokscale subprocesses; the
   // process exit then takes the thread with it.
-  assert.deepEqual(FakeWorker.last().posted.at(-1), { type: 'stop', options: { skipCloseWatchers: true } });
+  assert.deepEqual(FakeWorker.last().posted.at(-1), { type: 'stop', options: { skipCloseWatchers: true }, keepToken: null });
   assert.equal(FakeWorker.last().terminated, 0);
   FakeWorker.last().reply({ type: 'stopped' });
   await runtime.whenIdle();
@@ -415,7 +436,14 @@ test('round trip through a real worker thread: transform, archive capture and st
   const updates = events.filter(([kind]) => kind === 'update');
   assert.equal(updates.length, 2);
   assert.deepEqual(updates[1][3], { transformed: true });
-  assert.equal(updates[1][1].allTime.sessions['codex:c1'].totalTokens, 120);
+  const allTime = updates[1][1].allTime;
+  assert.deepEqual(allTime.sessions, {}, 'the all-time map stays in the worker');
+  assert.equal(allTime.totalTokens, 120, 'totals still count every session');
+  assert.deepEqual(allTime.detachedSessions.recent, {}, 'a session with no activity time is never the recent one');
+  const fetched = await fetchDetachedAllTimeSessions(allTime.detachedSessions.token);
+  assert.equal(fetched['codex:c1'].totalTokens, 120, 'the token returns the map the summary was built with');
+  const olderToken = updates[0][1].allTime.detachedSessions.token;
+  assert.equal(await fetchDetachedAllTimeSessions(olderToken), null, 'a token the worker has moved past answers null');
   assert.equal(events.filter(([kind]) => kind === 'preview').length, 1);
   assert.deepEqual(events.find(([kind]) => kind === 'log'), ['log', 'tick preview']);
   assert.ok(events.some(([kind, event]) => kind === 'diagnostic' && event.code === 'scripted-tick'));
@@ -432,9 +460,20 @@ test('round trip through a real worker thread: transform, archive capture and st
   runtime.stop();
   await runtime.whenIdle();
   assert.equal(inProcess.started.length, 0);
+  const kept = await fetchDetachedAllTimeSessions(allTime.detachedSessions.token);
+  assert.equal(kept['codex:c1'].totalTokens, 120, 'the last record stays readable after its worker stops');
   const archive = readSessionUsageArchiveSnapshot();
   // Written by the worker's store, read back from disk here.
   assert.equal(archive.sessions['codex:c1'].periods.allTime.totalTokens, 120);
+
+  const replacement = coordinator.create({ ...options, dailyHistoryArchiveWriteEnabled: () => false }, {
+    transformSettings: { projectsEnabled: false },
+    agentPidPath: path.join(sharedDir, 'no-agent.pid')
+  });
+  assert.equal(await replacement.tick('watch'), true);
+  assert.equal(await fetchDetachedAllTimeSessions(allTime.detachedSessions.token), null, 'the replacement\'s record releases it');
+  replacement.stop();
+  await replacement.whenIdle();
 });
 
 test('a real worker transforms with the settings it was handed, not its own defaults', async () => {

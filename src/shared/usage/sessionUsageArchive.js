@@ -292,12 +292,38 @@ function addSessionBreakdown(period, session) {
   }
 }
 
+// Every projection replays every retained session, and on a long archive that is
+// tens of thousands of copies per tick while almost none of them changed. An
+// archive entry is replaced, never edited, when its session changes (see
+// updateSessionUsageArchive), so the copy made for one entry object stays valid
+// for as long as that object is the stored one. The copy is frozen because it is
+// now shared by every summary built from it: a reader that writes to a session
+// must copy it first.
+const archivedCopies = new WeakMap();
+
+function deepFreeze(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const entry of Object.values(value)) deepFreeze(entry);
+  }
+  return value;
+}
+
+function archivedCopyOf(session) {
+  let archived = archivedCopies.get(session);
+  if (!archived) {
+    archived = deepFreeze({ ...cloneJson(session), archived: true });
+    archivedCopies.set(session, archived);
+  }
+  return archived;
+}
+
 function addArchivedSession(period, session, archiveKey = null) {
   if (isReasonixSyntheticSession(session)) return;
   const key = archiveKey || sessionKey(session.client, session.sessionId);
   if (!key || period.sessions[key]) return;
 
-  const archived = { ...cloneJson(session), archived: true };
+  const archived = archivedCopyOf(session);
   period.sessions[key] = archived;
   const tokens = Math.max(0, Math.round(numberValue(archived.totalTokens)));
   const cost = numberValue(archived.costUsd);

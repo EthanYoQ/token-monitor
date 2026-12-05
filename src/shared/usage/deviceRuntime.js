@@ -7,6 +7,13 @@ const { createUsageRuntime } = require('./usageRuntime');
 let nextRuntimeEpoch = 1;
 const SUPERSEDED_USAGE_DIAGNOSTIC_CODES = new Set(['subprocess-termination-unconfirmed']);
 
+// deviceState keeps (and freezes) the summary it is given. A summary from the
+// usage worker is a fresh structured clone that nothing else holds; one made in
+// this thread may still be referenced by the collector, so it is copied first.
+function handedOver(summary, meta) {
+  return meta?.transformed === true ? summary : structuredClone(summary);
+}
+
 function createDeviceRuntime(options = {}, deps = {}) {
   const epoch = nextRuntimeEpoch++;
   const makeDeviceState = deps.createDeviceState || createDeviceState;
@@ -66,7 +73,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
         const transformed = options.transformUsage && meta?.transformed !== true
           ? options.transformUsage(summary, reason, { preview: false })
           : summary;
-        deviceState.updateUsage(transformed, reason, { epoch, preview: false });
+        deviceState.updateUsage(handedOver(transformed, meta), reason, { epoch, preview: false });
         return transformed;
       },
       onDiagnosticEvent(event) {
@@ -89,7 +96,7 @@ function createDeviceRuntime(options = {}, deps = {}) {
         const transformed = options.transformUsage && meta?.transformed !== true
           ? options.transformUsage(summary, reason, { preview: true })
           : summary;
-        deviceState.updateUsage(transformed, reason, { epoch, preview: true });
+        deviceState.updateUsage(handedOver(transformed, meta), reason, { epoch, preview: true });
       };
     } else {
       delete configured.onPreview;

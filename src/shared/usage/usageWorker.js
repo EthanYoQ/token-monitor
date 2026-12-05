@@ -10,7 +10,7 @@
 // as messages: summaries leave here already transformed, so the owner does not
 // run the transform a second time.
 
-const { parentPort, workerData } = require('node:worker_threads');
+const { parentPort, threadId, workerData } = require('node:worker_threads');
 
 const { startCollector } = require('../collector');
 const { externalAgentActive } = require('./agentPid');
@@ -18,6 +18,7 @@ const { createCursorUsageEventIndex } = require('../providers/cursor/usageEvents
 const { createSessionUsageArchiveStore } = require('./sessionUsageArchiveStore');
 const { trackLiveSubprocesses } = require('../subprocessTermination');
 const { createUsageTransform } = require('./usageTransform');
+const { detachAllTimeSessions } = require('./detachedSessions');
 
 const config = workerData || {};
 // Lists this thread's subprocesses where the owner can signal them if the
@@ -48,9 +49,23 @@ const transform = createUsageTransform({
   })
 });
 
+// The all-time session maps of the summaries sent, kept here rather than
+// copied to the owner on every tick (see detachedSessions.js). Each stays until
+// the owner accepts it or a later one, so a summary it turns away after a stop
+// cannot displace the one it last published.
+const tokenPrefix = `${threadId}:${process.hrtime.bigint()}`;
+let detachedSequence = 0;
+const kept = new Map();
+
 function transformed(type, summary, reason) {
   const visible = transform.transform(summary);
-  post({ type, summary: visible, reason, archive: transform.getState(), diagnostics: diagnostics() });
+  const token = `${tokenPrefix}:${detachedSequence + 1}`;
+  const split = detachAllTimeSessions(visible, token);
+  if (split) {
+    detachedSequence += 1;
+    kept.set(token, split.sessions);
+  }
+  post({ type, summary: split ? split.summary : visible, reason, archive: transform.getState(), diagnostics: diagnostics() });
   return visible;
 }
 
@@ -96,14 +111,17 @@ function call(message) {
     );
 }
 
-async function stop(options) {
+async function stop(options, keepToken) {
   // A throwing stop must still close the store and report back; the owner
   // would otherwise only learn of the exit from its grace timer.
   try { collector.stop(options); } catch (_) {}
   // The store is closed only once no tick is left to capture into it.
   try { await collector.whenIdle(); } catch (_) {}
   try { store.close(); } catch (_) {}
-  post({ type: 'stopped', diagnostics: diagnostics() });
+  // The owner's last record still points at this map until a replacement
+  // worker publishes, so it leaves with the worker instead of with it.
+  const sessions = kept.get(keepToken);
+  post({ type: 'stopped', diagnostics: diagnostics(), detached: sessions ? { token: keepToken, sessions } : null });
 }
 
 parentPort.on('message', (message) => {
@@ -111,10 +129,21 @@ parentPort.on('message', (message) => {
     call(message);
     return;
   }
+  if (message?.type === 'allTimeSessions') {
+    post({ type: 'allTimeSessions', id: message.id, sessions: kept.get(message.token) ?? null });
+    return;
+  }
+  if (message?.type === 'accepted') {
+    for (const token of kept.keys()) {
+      if (token === message.token) break;
+      kept.delete(token);
+    }
+    return;
+  }
   if (message?.type === 'transformSettings') {
     config.transformSettings = message.settings || {};
     post({ type: 'transformSettingsApplied' });
     return;
   }
-  if (message?.type === 'stop') void stop(message.options || {});
+  if (message?.type === 'stop') void stop(message.options || {}, message.keepToken);
 });

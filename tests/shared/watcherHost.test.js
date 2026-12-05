@@ -81,13 +81,31 @@ function stubChokidar() {
   return { built, restore: () => { chokidar.watch = original; } };
 }
 
-test('the watcher runs in a worker by default', () => {
+test('chokidar runs in a worker by default where there is no recursive backend', () => {
   withoutEnv(() => {
     FakeWorker.reset();
     const coordinator = createWatcherCoordinator({ Worker: FakeWorker });
-    const host = createWatcherHost({ dirs: ['/tmp/x'], clients: 'claude' }, {}, { coordinator });
+    const host = createWatcherHost({ dirs: ['/tmp/x'], clients: 'claude' }, {}, { coordinator, recursive: false });
     // A default flipped back to in-process would silently undo the whole point.
     assert.equal(host.kind, 'worker');
+  });
+});
+
+test('the recursive backend serves native watching on its own thread, and polling keeps chokidar', () => {
+  withoutEnv(() => {
+    FakeWorker.reset();
+    const coordinator = createWatcherCoordinator({ Worker: FakeWorker });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-watch-host-'));
+    try {
+      const host = createWatcherHost({ dirs: [root], clients: 'claude' }, {}, { coordinator, recursive: true });
+      assert.equal(host.kind, 'recursive');
+      host.close();
+      assert.equal(FakeWorker.instances.length, 0, 'no watcher thread is started for it');
+      const polling = createWatcherHost({ dirs: [root], clients: 'claude', usePolling: true }, {}, { coordinator, recursive: true });
+      assert.equal(polling.kind, 'worker');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

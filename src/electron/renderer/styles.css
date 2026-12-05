@@ -15,7 +15,6 @@
   --line-strong-alpha: 0.238;
   --control-alpha: 0.049;
   --glass: rgba(var(--glass-rgb), var(--glass-alpha));
-  --glass-filter: blur(32px) saturate(115%);
   --floating-bubble-radius: 17px;
   --glass-strong: rgba(31, 35, 41, 0.56);
   --glass-soft: rgba(var(--overlay-rgb), 0.05);
@@ -105,8 +104,6 @@ input, textarea, [contenteditable="true"] {
   clip-path: inset(0 round 14px);
   background: var(--glass);
   box-shadow: 0 22px 55px var(--shadow);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
 }
 /* The image is its own layer over the glass, never a replacement for it: the
    shell keeps its glass (or the native material below it) and the image's
@@ -151,16 +148,12 @@ html.native-liquid-glass .floating-bubble-tab,
 body.native-liquid-glass .floating-bubble-tab {
   background: transparent;
   box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 html.native-material-opaque .shell,
 body.native-material-opaque .shell,
 html.native-material-opaque .floating-bubble-tab,
 body.native-material-opaque .floating-bubble-tab {
   background: rgb(var(--glass-rgb));
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 html.native-reduced-transparency .shell,
 body.native-reduced-transparency .shell,
@@ -168,12 +161,6 @@ html.native-reduced-transparency .floating-bubble-tab,
 body.native-reduced-transparency .floating-bubble-tab {
   background: rgb(var(--glass-rgb));
   box-shadow: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-html.native-reduced-transparency body * {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
 }
 html.native-high-contrast {
   --line-alpha: 0.28 !important;
@@ -211,8 +198,6 @@ html.is-windows:not(.system-glass-disabled):not(.native-material-opaque):not(.na
     inset 1px 0 0 rgba(255, 255, 255, 0.10),
     inset 0 -1px 0 rgba(255, 255, 255, 0.06),
     0 22px 55px var(--shadow);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 html.is-mac-legacy, html.is-mac-legacy body {
@@ -242,12 +227,6 @@ html.is-mac-legacy .shell {
   color: var(--number);
   cursor: grab;
   outline: none;
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
-}
-.system-glass-disabled .floating-bubble-tab {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 .floating-bubble-tab span {
   display: block;
@@ -592,8 +571,6 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   color: var(--text);
   cursor: pointer;
   box-shadow: inset 0 1px 0 rgba(var(--overlay-rgb), 0.08);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
 }
 .icon-button { width: 34px; height: 28px; padding: 0; font-size: 14px; line-height: 1; }
 .settings-icon-button {
@@ -2916,8 +2893,6 @@ html.is-windows .settings-panel select option {
   border-radius: 10px;
   background: rgba(var(--overlay-rgb), 0.026);
   box-shadow: inset 0 1px 0 rgba(var(--overlay-rgb), 0.045);
-  -webkit-backdrop-filter: blur(18px);
-  backdrop-filter: blur(18px);
 }
 .tab-indicator {
   position: absolute;
@@ -2974,7 +2949,6 @@ html.is-windows .settings-panel select option {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  backdrop-filter: none;
 }
 .label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 11px; }
 .total-number-row {
@@ -3526,11 +3500,9 @@ html.is-windows .settings-panel select option {
   padding: 6px 9px;
   border: 1px solid rgba(var(--line-rgb), 0.16);
   border-radius: 8px;
-  background: rgba(var(--panel-rgb), 0.58);
+  background: rgba(var(--panel-rgb), 0.86);
   color: var(--text);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(var(--overlay-rgb), 0.08);
-  -webkit-backdrop-filter: blur(10px) saturate(120%);
-  backdrop-filter: blur(10px) saturate(120%);
   font-size: 10px;
   line-height: 1.1;
   opacity: 0;
@@ -4344,8 +4316,6 @@ html.is-windows .limit-live-badge {
   font: inherit;
   font-size: 9px;
   line-height: 1;
-  -webkit-backdrop-filter: blur(14px) saturate(108%);
-  backdrop-filter: blur(14px) saturate(108%);
 }
 .limit-account-switch-button:hover,
 .limit-account-switch-button:focus-visible {
@@ -4621,7 +4591,7 @@ html.is-windows .limit-live-badge {
   border-radius: 7px;
   background:
     linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)),
-    rgba(var(--glass-rgb), 0.76);
+    rgba(var(--glass-rgb), 0.92);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(var(--overlay-rgb), 0.1);
   color: var(--muted);
   opacity: 0;
@@ -4632,8 +4602,6 @@ html.is-windows .limit-live-badge {
     transform 120ms ease,
     display 120ms allow-discrete,
     overlay 120ms allow-discrete;
-  -webkit-backdrop-filter: blur(28px) saturate(115%);
-  backdrop-filter: blur(28px) saturate(115%);
 }
 .limit-detail-tooltip:popover-open {
   display: grid;
@@ -4672,7 +4640,7 @@ html.is-windows .limit-live-badge {
   height: 7px;
   border-right: 1px solid rgba(var(--line-rgb), 0.22);
   border-bottom: 1px solid rgba(var(--line-rgb), 0.22);
-  background: rgba(var(--glass-rgb), 0.76);
+  background: rgba(var(--glass-rgb), 0.92);
   content: "";
   transform: rotate(45deg);
 }
@@ -5312,10 +5280,8 @@ html.is-windows .live-token-rate.is-idle { opacity: 0.8; }
   border-radius: 7px;
   background:
     linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)),
-    rgba(var(--glass-rgb), 0.76);
+    rgba(var(--glass-rgb), 0.92);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(var(--overlay-rgb), 0.1);
-  -webkit-backdrop-filter: blur(28px) saturate(115%);
-  backdrop-filter: blur(28px) saturate(115%);
   opacity: 1;
   visibility: visible;
   filter: blur(0);
@@ -5388,10 +5354,6 @@ html.native-liquid-glass :is(.tabs, .tab, .tab-indicator, .tool-detail-footer, #
 }
 html.native-liquid-glass :is(.tabs, .tab-indicator, .tool-detail-footer, #utilityActions button:not(.is-refreshing, .is-refreshed, .is-refresh-error), .view-switcher-current, .view-switcher-disclosure) {
   box-shadow: var(--liquid-glass-specular);
-}
-html.native-liquid-glass :is(.tabs, .tab-indicator, .tool-detail-footer, #utilityActions button, .view-switcher-current, .view-switcher-disclosure) {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 html.native-liquid-glass .tab-indicator { background: rgba(var(--overlay-rgb), 0.11); }
 html.native-liquid-glass .view-switcher-current { border-radius: 999px 0 0 999px; padding-left: 11px; }
@@ -5548,10 +5510,8 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   border-radius: 10px;
   background:
     linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)),
-    rgba(var(--glass-rgb), 0.76);
+    rgba(var(--glass-rgb), 0.92);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(var(--overlay-rgb), 0.1);
-  -webkit-backdrop-filter: blur(28px) saturate(115%);
-  backdrop-filter: blur(28px) saturate(115%);
   color: var(--muted);
   font-size: 10px;
   opacity: 0;
@@ -6960,14 +6920,12 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   border-radius: 12px;
   background:
     linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)),
-    rgba(var(--glass-rgb), 0.76);
+    rgba(var(--glass-rgb), 0.92);
   color: var(--text);
   font-family: inherit;
   font-size: 10px;
   letter-spacing: normal;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(var(--overlay-rgb), 0.1);
-  -webkit-backdrop-filter: blur(28px) saturate(115%);
-  backdrop-filter: blur(28px) saturate(115%);
 }
 .tray-composer-popover::backdrop { background: transparent; }
 .tray-composer-popover-head {
@@ -7156,14 +7114,12 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   border-radius: 8px;
   background:
     linear-gradient(180deg, rgba(var(--overlay-rgb), 0.075), rgba(var(--overlay-rgb), 0.025)),
-    rgba(var(--glass-rgb), 0.76);
+    rgba(var(--glass-rgb), 0.92);
   color: var(--text);
   font-family: inherit;
   font-size: 10px;
   letter-spacing: normal;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(var(--overlay-rgb), 0.1);
-  -webkit-backdrop-filter: blur(28px) saturate(115%);
-  backdrop-filter: blur(28px) saturate(115%);
 }
 .tray-composer-picker-search {
   min-height: 27px;

@@ -216,6 +216,29 @@ test('captures and reapplies missing sessions for any client without double-coun
   assert.equal(visible.allTime.sessions['opencode:o1'].archived, true);
 });
 
+test('repeated projections share one copy of an unchanged archived session and pick up a changed one', () => {
+  const archive = captureSessionUsageArchive({}, liveSummary(), new Date('2026-07-09T08:15:00.000Z'));
+  const project = () => applySessionUsageArchive(summaryAfterOpenCodeDelete(), archive, {
+    now: new Date('2026-07-09T08:20:00.000Z'),
+    canonical: true
+  });
+  const first = project();
+  const second = project();
+
+  assert.deepEqual(second, first, 'the same archive projects to the same summary');
+  assert.equal(second.allTime.sessions['opencode:o1'], first.allTime.sessions['opencode:o1'], 'copied once, not per projection');
+  assert.ok(Object.isFrozen(first.allTime.sessions['opencode:o1'].models), 'a shared copy cannot be edited through any summary');
+
+  const grown = liveSummary();
+  grown.today.sessions['opencode:o1'] = { ...grown.today.sessions['opencode:o1'], totalTokens: 140 };
+  updateSessionUsageArchive(archive, grown, new Date('2026-07-09T08:25:00.000Z'));
+  const third = applySessionUsageArchive(summaryAfterOpenCodeDelete(), archive, {
+    now: new Date('2026-07-09T08:30:00.000Z'),
+    canonical: true
+  });
+  assert.equal(third.today.sessions['opencode:o1'].totalTokens, 140);
+});
+
 test('archive day and month windows expire while all-time stays available', () => {
   // The month window expires on the local calendar month, and this is the one
   // pair in the file that straddles a month edge: `2026-08-01T00:20Z` is still

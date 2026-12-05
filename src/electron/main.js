@@ -1,5 +1,11 @@
 'use strict';
 
+// Keep the young generation small: each publish allocates megabytes that die at
+// once, and V8 otherwise grows the nursery to fit and keeps it committed.
+// Together with the usage worker's limit (usageHost.js) this cut the main
+// process's private working set from 256 to 203 MB (median over 10 minutes).
+require('node:v8').setFlagsFromString('--max-semi-space-size=1');
+
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
@@ -251,7 +257,13 @@ const {
   sessionUsageArchiveDatabasePath
 } = require('../shared/usage/sessionUsageArchiveStore');
 const { createUsageTransform, usageTransformSettings } = require('../shared/usage/usageTransform');
-const { createUsageHost, terminateUsageHostSubprocesses, whenUsageHostsIdle } = require('../shared/usage/usageHost');
+const {
+  createUsageHost,
+  fetchDetachedAllTimeSessions,
+  terminateUsageHostSubprocesses,
+  whenUsageHostsIdle
+} = require('../shared/usage/usageHost');
+const { detachedSessionsToken, withAttachedAllTimeSessions } = require('../shared/usage/detachedSessions');
 const { clearDailyHistoryArchive } = require('../shared/dailyHistoryArchive');
 const { aggregateDevices, aggregateHistory } = require('../shared/usage');
 const {
@@ -326,6 +338,7 @@ const {
   attachLocalNativeViews,
   attachLocalPresentationNativeViews,
   completeLocalSyncStats,
+  completionLocalDevice,
   composeLocalOnlySummary,
   composeLocalSyncSummary
 } = require('./syncDisplayStats');
@@ -508,7 +521,12 @@ const diagnosticJournal = createDiagnosticJournal();
 const recoverMacWidgetLaunchServicesRegistration = createMacWidgetLaunchServicesRecovery();
 
 app.setName(APP_NAME);
-if (process.platform === 'win32') app.setAppUserModelId('com.javis.tokenmonitor');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.javis.tokenmonitor');
+  // DWM composites the Acrylic/Mica backdrop itself, so the widget's small,
+  // mostly static UI loses nothing visible without a GPU process (~80 MB).
+  app.disableHardwareAcceleration();
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.exit(0);
@@ -2663,11 +2681,26 @@ function localArchiveSourceDevice() {
   });
 }
 
-function updateArchivedClientUsage(previousClients, nextClients) {
+// The archive keeps a removed client's sessions so a later scan that reports
+// them again replaces them instead of adding to them. The worker's record
+// carries no session list, so the capture reads the restored one. A null from
+// the fetch means a newer summary was already posted when the request left, and
+// it is handled before the reply, so the next attempt reads that one. Capturing
+// without the list would lose the client's history, so the change is refused.
+async function localArchiveSourceWithSessions() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const source = localArchiveSourceDevice();
+    const restored = await withLocalAllTimeSessions(source);
+    if (restored || !source) return restored;
+  }
+  throw new Error('This machine\'s usage is still loading. Try again in a moment.');
+}
+
+function updateArchivedClientUsage(previousClients, nextClients, archiveSource) {
   const removedClients = removedTrackedClients(previousClients, nextClients);
   let archive = pruneArchivedClientUsage(settings.archivedClientUsage, nextClients);
   if (removedClients.length > 0) {
-    archive = captureArchivedClientUsage(archive, localArchiveSourceDevice(), removedClients);
+    archive = captureArchivedClientUsage(archive, archiveSource, removedClients);
   }
   settings.archivedClientUsage = archive;
 }
@@ -2997,18 +3030,46 @@ const snapshotLocalDevices = new WeakMap();
 // all-time session detail (syncPayload drops it from uploads, #118), so a Hub
 // snapshot rebuilds the list: the Hub's cross-device month sessions, then this
 // machine's own full all-time list as it stood when the snapshot was built.
+// A record from the usage worker arrives without its all-time sessions, which
+// stay in the worker until asked for. Resolves the record with them restored,
+// the record itself when nothing was left behind, or null when the worker has
+// moved past it: a newer record is on its way, so the caller answers as it does
+// for an evicted snapshot.
+async function withLocalAllTimeSessions(record) {
+  const token = detachedSessionsToken(record);
+  if (!token) return record;
+  const sessions = await fetchDetachedAllTimeSessions(token);
+  return sessions ? withAttachedAllTimeSessions(record, sessions) : null;
+}
+
+// The stats completed with this machine's whole all-time list, or null when that
+// list is no longer available for them.
+async function completeStatsWithLocalSessions(stats) {
+  const localDevice = completionLocalDevice(stats);
+  if (!localDevice) return completeLocalSyncStats(stats);
+  const restored = await withLocalAllTimeSessions(localDevice);
+  return restored ? completeLocalSyncStats(stats, restored) : null;
+}
+
 function rendererAllTimeSessions(stats) {
   if (!stats) return null;
   if (electronPresentationStats(stats).codexAccountActivity?.detailsSuppressed) return {};
   const aliases = settings?.modelAliases;
   const grouping = settings?.modelAliasGrouping;
   const key = JSON.stringify([aliases ?? null, grouping ?? null]);
-  return allTimeSessionsCache.get(stats, key, () => {
-    const complete = completeLocalSyncStats(stats);
+  return allTimeSessionsCache.get(stats, key, async () => {
+    const complete = await completeStatsWithLocalSessions(stats);
+    if (!complete) return null;
     const hubSnapshot = snapshotLocalDevices.get(stats);
-    const sessions = hubSnapshot
-      ? mergedLocalAllTimeSessions(complete.periods, hubSnapshot.localDevice)
-      : complete.periods?.allTime?.sessions || {};
+    let sessions = complete.periods?.allTime?.sessions || {};
+    if (hubSnapshot) {
+      const localDevice = await withLocalAllTimeSessions(hubSnapshot.localDevice);
+      // Before the first local collection there is no record, and the Hub's
+      // month sessions are the whole list; only a record the worker moved past
+      // makes this snapshot stale.
+      if (hubSnapshot.localDevice && !localDevice) return null;
+      sessions = mergedLocalAllTimeSessions(complete.periods, localDevice);
+    }
     return projectModelAliasSessions(stats, sessions, aliases, { grouping });
   });
 }
@@ -4327,7 +4388,12 @@ function sendPush(payload, options = {}) {
     updateTrayDisplay();
     if (!options.skipExport && settings.exportAutoEnabled && settings.exportDir && Date.now() - lastExportAt >= exportIntervalMs()) {
       lastExportAt = Date.now();
-      writeExportTo(settings.exportDir, completeLocalSyncStats(payload.data.stats).periods, { skipUnchanged: true })
+      completeStatsWithLocalSessions(payload.data.stats)
+        .then((complete) => {
+          // Superseded before its sessions were read: the next publish exports.
+          if (!complete) { lastExportAt = 0; return null; }
+          return writeExportTo(settings.exportDir, complete.periods, { skipUnchanged: true });
+        })
         .catch((err) => console.warn(`[export] auto-export failed: ${err.message}`));
     }
   }
@@ -6994,14 +7060,23 @@ app.whenReady().then(() => {
   // Resolves only once a worker-hosted transform runs with the saved settings:
   // pausing the session archive must not be reported done while the worker can
   // still capture under the old value.
-  ipcMain.handle('settings:update', async (_event, patch) => {
-    const result = applySettingsPatch(patch);
-    await latestUsageHost?.transformSettingsApplied?.();
-    return result;
+  // Saves run one at a time: a removal reads the record while it waits for the
+  // session list, and a save landing in that gap would be overwritten.
+  let settingsUpdates = Promise.resolve();
+  ipcMain.handle('settings:update', (_event, patch) => {
+    const run = settingsUpdates.then(async () => {
+      const removes = patch && Object.hasOwn(patch, 'clients') && removedTrackedClients(settings.clients, clientsCsvForSetting(patch.clients, '')).length > 0;
+      const archiveSource = removes ? await localArchiveSourceWithSessions() : null;
+      const result = applySettingsPatch(patch, { archiveSource });
+      await latestUsageHost?.transformSettingsApplied?.();
+      return result;
+    });
+    settingsUpdates = run.catch(() => {});
+    return run;
   });
   // The settings:update body, named so a credential save persists through the
   // exact same normalization, runtime reconfigure and limit invalidation.
-  function applySettingsPatch(patch) {
+  function applySettingsPatch(patch, { archiveSource = null } = {}) {
     credentialCommands.noteSettingsPatch(patch);
     const previousSettingsState = settings;
     const previousRuntimeSettings = JSON.parse(JSON.stringify(settings));
@@ -7188,7 +7263,7 @@ app.whenReady().then(() => {
         : normalizeCustomPricingSetting(settings.customModelPricing)
     }, windowBehaviorSelection(normalizedPatch));
     settings.archivedClientUsage = normalizeArchivedClientUsage(settings.archivedClientUsage);
-    if (settings.clients !== previousClients) updateArchivedClientUsage(previousClients, settings.clients);
+    if (settings.clients !== previousClients) updateArchivedClientUsage(previousClients, settings.clients, archiveSource);
     delete settings.edgeDrawerEnabled;
     try {
       saveSettings({ throwOnError: true });
@@ -7463,8 +7538,14 @@ app.whenReady().then(() => {
       defaultPath: settings.exportDir || app.getPath('home')
     });
     if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true };
-    const stats = await fetchStats();
-    const written = await writeExportTo(result.filePaths[0], completeLocalSyncStats(stats).periods);
+    let complete = null;
+    // A collection that lands between reading the stats and their sessions
+    // supersedes them; the next read is that newer collection.
+    for (let attempt = 0; attempt < 3 && !complete; attempt += 1) {
+      complete = await completeStatsWithLocalSessions(await fetchStats());
+    }
+    if (!complete) return { ok: false, dir: result.filePaths[0], reason: 'write-failed' };
+    const written = await writeExportTo(result.filePaths[0], complete.periods);
     if (!written.ok) return { ok: false, dir: result.filePaths[0], reason: written.reason || 'write-failed' };
     return { ok: true, dir: result.filePaths[0] };
   });

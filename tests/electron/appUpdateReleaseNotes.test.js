@@ -178,8 +178,7 @@ test('release-note popover uses the view switcher glass surface', () => {
   assert.notEqual(start, -1);
   assert.notEqual(end, -1);
   const popover = css.slice(start, end);
-  assert.match(popover, /rgba\(var\(--glass-rgb\), 0\.76\)/);
-  assert.match(popover, /backdrop-filter: blur\(28px\) saturate\(115%\)/);
+  assert.match(popover, /rgba\(var\(--glass-rgb\), 0\.92\)/);
   assert.doesNotMatch(popover, /var\(--bg\)/);
 });
 
