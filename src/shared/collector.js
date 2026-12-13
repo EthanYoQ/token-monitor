@@ -1315,7 +1315,7 @@ async function collectUsageOnce(options) {
       let rows;
       try {
         const projectPaths = normalizeCustomScanPaths(options.customScanPaths, { platform: platformValue }).pagekin;
-        rows = collectPagekinRows({ env: options.env, platform: platformValue, homeDir: options.homeDir, projectPaths });
+        rows = collectPagekinRows({ env: options.env, platform: platformValue, homeDir: options.homeDir, projectPaths, now: collectedAt, logger: options.logger });
         if (options.pagekinState) options.pagekinState.rows = rows;
       } catch (_) {
         pagekinReadFailed = true;
@@ -2605,11 +2605,12 @@ function pagekinRowsFromAnchor(anchor, todayKey) {
     let tokens = 0;
     for (const key in period?.sessions || {}) {
       if (!key.startsWith('pagekin:')) continue;
-      const { sessionId, startedAt, models, totalTokens, inputTokens, outputTokens } = period.sessions[key] || {};
+      const { sessionId, startedAt, lastUsedAt, messageCount, models, totalTokens, inputTokens, outputTokens } = period.sessions[key] || {};
       const model = Object.keys(models || {})[0];
       const createdAt = Date.parse(startedAt);
       if (!sessionId || !model || !Number.isFinite(createdAt) || totalTokens !== inputTokens + outputTokens) return undefined;
-      rows.set(sessionId, { sessionId, createdAt, model, totalTokens, input: inputTokens, output: outputTokens });
+      rows.set(sessionId, { sessionId, createdAt, lastUsedAt: Date.parse(lastUsedAt) || createdAt, messages: messageCount || 1,
+        model, totalTokens, input: inputTokens, output: outputTokens });
       tokens += totalTokens;
     }
     if (tokens !== (period?.clients?.pagekin || 0)) return undefined;

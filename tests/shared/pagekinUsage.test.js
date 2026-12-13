@@ -46,7 +46,7 @@ function fixture(t) {
   const cacheDir = path.resolve(__dirname, '../../.runtime/.cache');
   fs.mkdirSync(cacheDir, { recursive: true });
   const root = fs.mkdtempSync(path.join(cacheDir, 'pagekin-test-'));
-  const env = { AI_NOVEL_APP_DATA_HOME: root };
+  const env = { AI_NOVEL_APP_DATA_HOME: root, TOKEN_MONITOR_SHARED_DIR: path.join(root, 'shared') };
   const put = (file, data) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(data));
