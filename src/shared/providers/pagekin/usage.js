@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { localDayKey } = require('../../history');
+const { collectRequestLogRows } = require('./requestLog');
 
 const CLIENT = 'pagekin';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -129,9 +130,10 @@ function collectPagekinRows(options) {
       db.close();
     }
   }
-  return [...unique].sort(([a], [b]) => a.localeCompare(b)).map(([identity, row]) => ({
+  const receipts = [...unique].sort(([a], [b]) => a.localeCompare(b)).map(([identity, row]) => ({
     ...row, sessionId: createHash('sha256').update(identity).digest('hex')
   }));
+  return [...receipts, ...collectRequestLogRows(options)];
 }
 
 function pagekinHistoryRevision(rows, todayKey) {
@@ -147,17 +149,17 @@ function buildPagekinUsage(rows, now, allTimeSince) {
   const month = todayKey.slice(0, 7);
   const periods = { today: { entries: [] }, month: { entries: [] }, allTime: { entries: [] } };
   const days = new Map();
-  for (const { createdAt, model, totalTokens, input, output, sessionId } of rows) {
+  for (const { createdAt, lastUsedAt = createdAt, messages = 1, model, totalTokens, input, output, sessionId } of rows) {
     if (createdAt > now.getTime()) continue;
     const date = localDayKey(new Date(createdAt));
     const startedAt = new Date(createdAt).toISOString();
-    const row = { client: CLIENT, sessionId, model, totalTokens, input, output, messageCount: 1, startedAt, lastUsedAt: startedAt };
+    const row = { client: CLIENT, sessionId, model, totalTokens, input, output, messageCount: messages, startedAt, lastUsedAt: new Date(lastUsedAt).toISOString() };
     if (date === todayKey) periods.today.entries.push(row);
     if (date.startsWith(month)) periods.month.entries.push(row);
     if (date < allTimeSince) continue;
     periods.allTime.entries.push(row);
     if (!days.has(date)) days.set(date, []);
-    days.get(date).push({ client: CLIENT, modelId: model, tokens: { input, output }, messages: 1 });
+    days.get(date).push({ client: CLIENT, modelId: model, tokens: { input, output }, messages });
   }
   return { periods, graph: { contributions: [...days].map(([date, clients]) => ({ date, clients })) } };
 }
