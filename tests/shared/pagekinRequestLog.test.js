@@ -95,6 +95,18 @@ test('a time zone change keeps the recorded day and session ids', async (t) => {
   assert.deepEqual(after.history.daily.map((day) => day.date), ['2026-12-11']);
 });
 
+test('a ledger row without its day stops the import instead of counting it again', (t) => {
+  const { env, scans, log } = fixture(t);
+  const ledgerPath = requestLedgerPath({ env });
+  fs.writeFileSync(log, request(10, 1));
+  const [{ day, ...row }] = importRequestLogs({ ledgerPath, roots: [scans], now });
+  assert.ok(day);
+  const broken = `${JSON.stringify(row)}\n`;
+  fs.writeFileSync(ledgerPath, broken);
+  assert.throws(() => importRequestLogs({ ledgerPath, roots: [scans], now }), /Invalid Pagekin request ledger row/);
+  assert.equal(fs.readFileSync(ledgerPath, 'utf8'), broken);
+});
+
 test('a complete last line without a newline counts once', async (t) => {
   const { log, collect } = fixture(t);
   fs.writeFileSync(log, request(10, 1, { at: at(13, 8) }).trimEnd());

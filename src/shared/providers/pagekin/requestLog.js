@@ -54,7 +54,9 @@ function readLedger(ledgerPath) {
     let row;
     // A torn final write is re-imported from its log; complete rows are unaffected.
     try { row = JSON.parse(line); } catch (_) { continue; }
-    if (validRow(row) && !rows.has(row.id)) rows.set(row.id, row);
+    // Skipping a complete but invalid row would import it again under a new day.
+    if (!validRow(row)) throw new Error('Invalid Pagekin request ledger row');
+    if (!rows.has(row.id)) rows.set(row.id, row);
   }
   return { rows, needsNewline: text !== '' && !text.endsWith('\n') };
 }
