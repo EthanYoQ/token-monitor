@@ -96,6 +96,8 @@ const ATTEMPT_ROWS = `
 `;
 
 function collectPagekinRows(options) {
+  // Import first: rows without a time must be dated even while a database is unreadable.
+  const requestLogRows = collectRequestLogRows(options);
   const { databases, error } = pagekinSources(options);
   if (error) throw error;
   const unique = new Map();
@@ -133,13 +135,13 @@ function collectPagekinRows(options) {
   const receipts = [...unique].sort(([a], [b]) => a.localeCompare(b)).map(([identity, row]) => ({
     ...row, sessionId: createHash('sha256').update(identity).digest('hex')
   }));
-  return [...receipts, ...collectRequestLogRows(options)];
+  return [...receipts, ...requestLogRows];
 }
 
 function pagekinHistoryRevision(rows, todayKey) {
   const hash = createHash('sha256');
   for (const row of rows) {
-    if (localDayKey(new Date(row.createdAt)) < todayKey) hash.update(JSON.stringify(row));
+    if ((row.day ?? localDayKey(new Date(row.createdAt))) < todayKey) hash.update(JSON.stringify(row));
   }
   return hash.digest('hex');
 }
@@ -149,9 +151,9 @@ function buildPagekinUsage(rows, now, allTimeSince) {
   const month = todayKey.slice(0, 7);
   const periods = { today: { entries: [] }, month: { entries: [] }, allTime: { entries: [] } };
   const days = new Map();
-  for (const { createdAt, lastUsedAt = createdAt, messages = 1, model, totalTokens, input, output, sessionId } of rows) {
+  for (const { createdAt, day, lastUsedAt = createdAt, messages = 1, model, totalTokens, input, output, sessionId } of rows) {
     if (createdAt > now.getTime()) continue;
-    const date = localDayKey(new Date(createdAt));
+    const date = day ?? localDayKey(new Date(createdAt));
     const startedAt = new Date(createdAt).toISOString();
     const row = { client: CLIENT, sessionId, model, totalTokens, input, output, messageCount: messages, startedAt, lastUsedAt: new Date(lastUsedAt).toISOString() };
     if (date === todayKey) periods.today.entries.push(row);

@@ -22,9 +22,11 @@ The adapter copies only the time, model, token counts and log path of each reque
 
 ## Invariants and known gaps
 
-A request is identified by the hash of its log line, plus its occurrence number for identical lines in one file, so rescans and copied logs count once. Its date is fixed the first time it is imported. A line without `at` takes the log's modification time at that moment, which is accurate while the app is running but places everything on the last day if a multi-day log is first read later.
+A request is identified by the hash of its log line, plus its occurrence number for identical lines in one file, so rescans and copied logs count once. Rewriting an imported line, for example to add `at`, makes it a new request and counts it twice, so only change how new lines are written. Its local day is stored the first time it is imported and does not follow later time zone changes. A line without `at` takes the log's modification time at that moment, which is accurate while the app is running but places everything on the last day if a multi-day log is first read later.
 
-Logs are read on full and interval ticks and are not watched, because evaluation folders change constantly. The adapter groups requests into one session per log, day and model. Cached input is not recorded in these logs, so it counts as plain input.
+Do not delete or edit the ledger. Session archives keep what was already counted, so re-importing undated lines on another day can count them twice. A log that cannot be read, or is over 64 MiB, is skipped and logged without affecting other Pagekin usage. An unreadable ledger marks the whole source as failed, because continuing without it would lower totals.
+
+Logs are read whenever Pagekin is collected, but log changes do not trigger a collection, because evaluation folders change constantly. Source health reflects project databases only, so a setup with evaluation logs alone reports a missing source while still counting usage. The adapter groups requests into one session per log, day and model. Cached input is not recorded in these logs, so it counts as plain input.
 
 The adapter counts each attempt ID once across all databases. Conflicting receipts for the same ID mark the scan as failed. The adapter skips frozen attempts from portable project transfers. It uses the provider's total to determine whether reasoning tokens are already included in completion tokens.
 

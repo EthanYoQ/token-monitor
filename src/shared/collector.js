@@ -1315,7 +1315,7 @@ async function collectUsageOnce(options) {
       let rows;
       try {
         const projectPaths = normalizeCustomScanPaths(options.customScanPaths, { platform: platformValue }).pagekin;
-        rows = collectPagekinRows({ env: options.env, platform: platformValue, homeDir: options.homeDir, projectPaths, now: collectedAt });
+        rows = collectPagekinRows({ env: options.env, platform: platformValue, homeDir: options.homeDir, projectPaths, now: collectedAt, logger: options.logger });
         if (options.pagekinState) options.pagekinState.rows = rows;
       } catch (_) {
         pagekinReadFailed = true;

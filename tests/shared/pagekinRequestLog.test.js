@@ -67,6 +67,42 @@ test('a line without a time keeps the date of its first import', async (t) => {
   assert.deepEqual(summary.history.daily.map((day) => [day.date, day.perClient.pagekin.tokens]), [['2026-12-12', 11], ['2026-12-13', 22]]);
 });
 
+test('an oversized log is skipped while other usage keeps counting', async (t) => {
+  const { scans, log, collect } = fixture(t);
+  fs.writeFileSync(log, request(10, 1, { at: at(13, 8) }));
+  const large = path.join(scans, 'requests.jsonl');
+  fs.writeFileSync(large, '');
+  fs.truncateSync(large, 64 * 1024 * 1024 + 1);
+  const messages = [];
+  const summary = await collect({ logger: (message) => messages.push(message) });
+  assert.equal(summary.allTime.totalTokens, 11);
+  assert.notEqual(summary.clientHealth.clients.pagekin.collection.state, 'failed');
+  assert.ok(messages.includes('pagekin request log skipped'));
+});
+
+test('a time zone change keeps the recorded day and session ids', async (t) => {
+  const { log, collect } = fixture(t);
+  const original = process.env.TZ;
+  t.after(() => { if (original === undefined) delete process.env.TZ; else process.env.TZ = original; });
+  process.env.TZ = 'Asia/Shanghai';
+  fs.writeFileSync(log, request(10, 1, { at: '2026-12-11T15:30:00.000Z' }));
+  const zoned = { now: new Date('2026-12-13T10:00:00.000Z') };
+  const before = await collect(zoned);
+  process.env.TZ = 'Asia/Tokyo';
+  const after = await collect(zoned);
+  assert.equal(new Date('2026-12-11T15:30:00.000Z').getDate(), 12);
+  assert.deepEqual(Object.keys(after.allTime.sessions), Object.keys(before.allTime.sessions));
+  assert.deepEqual(after.history.daily.map((day) => day.date), ['2026-12-11']);
+});
+
+test('a complete last line without a newline counts once', async (t) => {
+  const { log, collect } = fixture(t);
+  fs.writeFileSync(log, request(10, 1, { at: at(13, 8) }).trimEnd());
+  assert.equal((await collect()).allTime.totalTokens, 11);
+  fs.appendFileSync(log, `\n${request(20, 2, { at: at(13, 9) })}`);
+  assert.equal((await collect()).allTime.totalTokens, 33);
+});
+
 test('an unfinished log line waits and a torn ledger line is imported again', (t) => {
   const { env, scans, log } = fixture(t);
   const ledgerPath = requestLedgerPath({ env });
